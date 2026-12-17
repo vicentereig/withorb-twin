@@ -1,0 +1,92 @@
+wire_type	definitions	status	producer_or_gap
+backfill.reflected	1	wired	src/events/backfills.rs
+backfill.reverted	1	wired	src/events/backfills.rs
+billable_metric.edited	1	wired	src/metrics/mod.rs
+billing_entity.archived	1	wired	src/customers/sellers.rs
+billing_entity.created	1	wired	src/customers/sellers.rs
+billing_entity.edited	1	wired	src/customers/sellers.rs
+credit_block.accounting_sync_failed	1	unsupported	No accounting adapter for credit_block
+credit_block.accounting_sync_succeeded	1	unsupported	No accounting adapter for credit_block
+credit_note.accounting_sync_failed	1	adapter	src/providers/sync.rs
+credit_note.accounting_sync_succeeded	1	adapter	src/providers/sync.rs
+credit_note.issued	1	wired	src/payments/notes.rs
+credit_note.marked_as_void	1	wired	src/payments/notes.rs
+customer.accounting_sync_failed	1	adapter	src/providers/sync.rs
+customer.accounting_sync_succeeded	1	adapter	src/providers/sync.rs
+customer.balance_transaction_created	1	wired	src/ledger/billing.rs
+customer.created	1	wired	src/customers.rs
+customer.credit_balance_depleted	1	wired	src/alerts/evaluate.rs
+customer.credit_balance_dropped	1	wired	src/alerts/evaluate.rs
+customer.credit_balance_recovered	1	wired	src/alerts/evaluate.rs
+customer.credit_ledger_incremented	1	wired	src/ledger/credits.rs
+customer.edited	1	wired	src/customers.rs
+data_exports.transfer_error	1	adapter	src/providers/exports.rs
+data_exports.transfer_success	1	adapter	src/providers/exports.rs
+event.unmatched_event	1	wired	src/events.rs
+ingestion.unmatched_customer_ids	1	wired	src/events.rs
+invoice.accounting_sync_failed	2	adapter	src/providers/sync.rs
+invoice.accounting_sync_succeeded	2	adapter	src/providers/sync.rs
+invoice.automation_schedule_step_executed	1	wired	src/payments/collection.rs
+invoice.cost_data_exported	1	unsupported	No invoice cost export job
+invoice.dunning_schedule_created	2	wired	src/payments/collection.rs
+invoice.dunning_schedule_ended	2	wired	src/payments/collection.rs
+invoice.dunning_schedule_reset	2	unsupported	No legacy reset action
+invoice.dunning_schedule_step_executed	2	wired	src/payments/collection.rs
+invoice.edited	2	wired	src/invoices/routes.rs
+invoice.invoice_date_elapsed	1	wired	src/alerts/producers.rs
+invoice.issue_failed	2	wired	src/invoices/mod.rs
+invoice.issued	2	wired	src/invoices/mod.rs
+invoice.issued_summary	1	wired	src/webhooks/payload.rs
+invoice.manually_marked_as_paid	2	wired	src/payments/mod.rs
+invoice.manually_marked_as_void	2	wired	src/payments/mod.rs
+invoice.payment_failed	2	wired	src/payments/collection.rs
+invoice.payment_processing	2	wired	src/payments/collection.rs
+invoice.payment_succeeded	2	wired	src/payments/collection.rs
+invoice.sync_failed	2	adapter	src/providers/sync.rs
+invoice.sync_succeeded	2	adapter	src/providers/sync.rs
+invoice.undo_mark_as_paid	2	unsupported	No manual payment undo action
+invoice_due_date_recalculation.canceled	1	unsupported	No bulk due date recalculation job
+invoice_due_date_recalculation.completed	1	unsupported	No bulk due date recalculation job
+invoice_due_date_recalculation.started	1	unsupported	No bulk due date recalculation job
+metric.events_dropped_by_watermark	1	unsupported	No watermark drop job
+payment_method.created	1	unsupported	Payment methods are read-only fixtures
+payment_method.deleted	1	unsupported	Payment methods are read-only fixtures
+plan.created	1	wired	src/routes/catalog/plans.rs
+plan.default_version_set	1	wired	src/routes/catalog/plans.rs
+plan.edited	1	wired	src/routes/catalog/plans.rs
+plan.migration_canceled	1	wired	src/routes/subscriptions/migrations.rs
+plan.migration_completed	1	wired	src/subscriptions/migration.rs
+plan.migration_scheduled	1	wired	src/routes/subscriptions/migrations.rs
+plan.migration_started	1	wired	src/subscriptions/migration.rs
+plan.version_created	1	wired	src/routes/catalog/plans.rs
+plan.version_draft_created	1	wired	src/routes/catalog/plans.rs
+plan.version_draft_discarded	1	wired	src/routes/catalog/plans.rs
+plan.version_draft_updated	1	wired	src/routes/catalog/plans.rs
+price.edited	1	wired	src/routes/catalog/prices.rs
+resource_event.test	1	private	src/runtime/control.rs
+sales_order.accounting_sync_failed	2	unsupported	No accounting adapter for sales_order
+sales_order.accounting_sync_succeeded	2	unsupported	No accounting adapter for sales_order
+subscription.accounting_sync_failed	2	unsupported	No accounting adapter for subscription
+subscription.accounting_sync_succeeded	2	unsupported	No accounting adapter for subscription
+subscription.alert_disabled	1	wired	src/alerts/evaluate.rs
+subscription.cancellation_scheduled	2	wired	src/alerts/producers.rs
+subscription.cancellation_unscheduled	2	wired	src/alerts/producers.rs
+subscription.cost_exceeded	2	wired	src/alerts/evaluate.rs
+subscription.created	2	wired	src/alerts/producers.rs
+subscription.edited	2	wired	src/alerts/producers.rs
+subscription.ended	2	wired	src/alerts/producers.rs
+subscription.fixed_fee_quantity_updated	2	wired	src/alerts/producers.rs
+subscription.grouped_cost_exceeded	1	wired	src/alerts/evaluate.rs
+subscription.invoicing_threshold_exceeded	1	wired	src/invoices/diff.rs
+subscription.license_allocation_reset	1	wired	src/alerts/licenses.rs
+subscription.license_balance_threshold_reached	1	wired	src/alerts/licenses.rs
+subscription.plan_change_scheduled	2	wired	src/alerts/producers.rs
+subscription.plan_changed	2	wired	src/alerts/producers.rs
+subscription.plan_version_change_scheduled	2	wired	src/alerts/producers.rs
+subscription.plan_version_changed	2	wired	src/alerts/producers.rs
+subscription.spend_exceeded	2	wired	src/alerts/evaluate.rs
+subscription.started	2	wired	src/alerts/producers.rs
+subscription.trial_ended	2	wired	src/alerts/producers.rs
+subscription.usage_exceeded	2	wired	src/alerts/evaluate.rs
+transaction.accounting_sync_failed	1	adapter	src/providers/sync.rs
+transaction.accounting_sync_succeeded	1	adapter	src/providers/sync.rs

@@ -1,0 +1,7 @@
+scenario	interface	operations
+storage_parity	HTTP	ping create-customer create-item create-metric create-plan create-subscription ingest search-events get-event-volume fetch-subscription-usage fetch-subscription-costs list-invoices
+storage_parity	S3	S3 ObjectCreated via SQS
+storage_parity	S3	S3 dead-letter bucket and redelivery
+storage_parity	S3	S3 local/GHA equivalence
+storage_quota	HTTP	ping ingest search-events get-event-volume
+storage_quota	S3	S3 ObjectCreated via SQS

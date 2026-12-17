@@ -1,0 +1,8 @@
+{
+  "name": "orb-twin-sdk-checks",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "orb-billing": "6.49.0"
+  }
+}

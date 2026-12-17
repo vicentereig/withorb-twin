@@ -1,0 +1,41 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"GET","target":"/ping","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"response":"pong"}}
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account":"synthetic","method":"POST","target":"/ingest",
+        "headers":{"idempotency-key":"upload"},
+        "body":{"events":[{"event_name":"calls","external_customer_id":"sample","timestamp":"2026-02-28T23:59:59Z","properties":{"units":7},"idempotency_key":"row"}]}
+      },
+      "reply": {"status":200,"headers":{"idempotency-key":"upload"},"body":{"validation_failed":[]}}
+    },
+    {
+      "offset_seconds": 5,
+      "request": {
+        "account":"synthetic","method":"POST","target":"/ingest",
+        "headers":{"idempotency-key":"upload"},
+        "body":{"events":[{"event_name":"calls","external_customer_id":"sample","timestamp":"2026-02-28T23:59:59Z","properties":{"units":7},"idempotency_key":"row"}]}
+      },
+      "reply": {"status":200,"headers":{"idempotency-key":"upload","idempotent-replayed":"true"},"body":{"validation_failed":[]}}
+    },
+    {
+      "offset_seconds": 5,
+      "request": {
+        "account":"synthetic","method":"POST","target":"/events/search","headers":{},
+        "body":{"event_ids":["row"],"timeframe_start":"2026-02-28T23:59:00Z","timeframe_end":"2026-03-01T00:00:00Z"}
+      },
+      "reply": {"status":200,"headers":{},"body":{"data":[{"id":"row","customer_id":null,"external_customer_id":"sample","timestamp":"2026-02-28T23:59:59Z","event_name":"calls","properties":{"units":7},"deprecated":false}]}}
+    }
+  ]
+}

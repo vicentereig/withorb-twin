@@ -1,0 +1,38 @@
+[package]
+name = "orb-twin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22.1"
+chrono = { version = "0.4.45", default-features = false, features = ["std", "serde"] }
+csv = "1.4"
+getrandom = "0.4"
+hmac = "0.12"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+jiff = { version = "0.2", default-features = false, features = ["std"] }
+jiff-tzdb = "=0.1.8"
+jsonschema = { version = "0.66.0", default-features = false }
+num-bigint = "0.4"
+num-rational = "0.4.2"
+percent-encoding = "2.3.2"
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+rust_decimal = { version = "1.39.0", default-features = false, features = ["serde", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+sha2 = "0.10"
+subtle = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+seccompiler = "0.5"
+
+[dev-dependencies]
+tempfile = "3"
+wait-timeout = "0.2"
+tokio = { version = "1", features = ["rt-multi-thread"] }

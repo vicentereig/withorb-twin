@@ -1,0 +1,6 @@
+scenario	interface	operations
+billing_documents	HTTP	ping create-customer create-item create-invoice create-invoice-line-item fetch-invoice delete-invoice-line-item issue-invoice-summary list-invoices-summary update-invoice reset-hosted-invoice-url regenerate-invoice-pdf mark-invoice-as-paid create-credit-note fetch-credit-note list-credit-notes fetch-customer list-balance-transactions void-invoice
+billing_receipt	HTTP	ping create-customer create-item create-invoice issue-invoice pay-invoice regenerate-receipt-pdf fetch-invoice list-invoices
+billing_reporting	HTTP	ping create-customer create-item create-invoice issue-invoice pay-invoice fetch-invoice
+billing_balance_alerts	HTTP	ping create-customer create-ledger-entry fetch-customer-credit-balance-summary create-customer-alert-external-customer-id create-customer-alert list-alerts create-webhook-endpoint update-webhook-endpoint fetch-webhook-endpoint list-webhook-endpoints fetch-alert disable-webhook-endpoint enable-webhook-endpoint delete-alert delete-webhook-endpoint
+billing_usage_alerts	HTTP	ping create-customer create-item create-metric create-plan create-subscription create-plan-alert disable-alert list-alerts fetch-alert create-subscription-alert create-webhook-endpoint ingest enable-alert update-alert fetch-upcoming-invoice

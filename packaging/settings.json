@@ -1,0 +1,16 @@
+{
+  "flags": {"throttle": true, "trial": false},
+  "providers": {
+    "invoices": {"buffer_seconds": 0},
+    "s3": {
+      "region": "eu-west-1",
+      "bucket": "source-bucket",
+      "dead_letter_bucket": "failure-bucket",
+      "queue_arn": "arn:aws:sqs:eu-west-1:000000000000:events",
+      "source_access": ["s3:ListBucket", "s3:GetObject", "s3:GetObjectAcl"],
+      "dead_letter_access": ["s3:ListBucket", "s3:GetObject", "s3:GetObjectAcl", "s3:PutObject", "s3:PutObjectAcl"],
+      "mapping": {"id": "idempotency_key", "action": "event_name"},
+      "csv_types": {"units": "number"}
+    }
+  }
+}

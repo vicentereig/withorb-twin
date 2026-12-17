@@ -1,0 +1,10 @@
+{
+  "revision": "synthetic-1",
+  "snapshotSha256": "c79c868156ccbef9c16950943b2b5725cf122456bd0e6d0631b1741d00c6c092",
+  "linkedSha256": "8cd0defc34901dd892e1e9ca3594e7df6fd20bff1f6d41d5b7f6afac4b450cd7",
+  "clock": "2026-03-01T00:00:00.000Z",
+  "idSeed": "orb-twin-1",
+  "timezone": "UTC",
+  "account": "synthetic",
+  "mode": "test"
+}

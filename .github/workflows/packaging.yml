@@ -1,0 +1,28 @@
+name: Offline OCI and S3
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packaging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [runner, dns]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build local service and run native Linux integration tests
+        run: |
+          docker build --target service -t orb-twin:0.1.0 .
+          docker build --target client -t orb-twin-probe:0.1.0 .
+      - name: Check packaged service without pulls or credentials
+        env:
+          LAYOUT: ${{ matrix.layout }}
+        run: packaging/check.sh "$LAYOUT"

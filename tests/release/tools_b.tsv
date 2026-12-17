@@ -1,0 +1,13 @@
+scenario	interface	operations
+tools_b_catalog	MCP	ping create_item update_item fetch_item list_items create_metric update_metric fetch_metric list_metrics create_dimensional_price_group update_dimensional_price_group fetch_dimensional_price_group_external_id fetch_dimensional_price_group archive_item
+tools_b_catalog	HTTP	ping fetch-item list-items fetch-metric publish-metric list-metrics fetch-dimensional-price-group create-dimensional-price-group-prices list-dimensional-price-group-prices
+tools_b_events	MCP	search_events get_event_volume list_backfills fetch_upcoming_invoice fetch_backfill
+tools_b_events	HTTP	create-customer create-item create-metric create-plan create-subscription ingest search-events get-event-volume create-backfill list-backfills fetch-upcoming-invoice close-backfill fetch-backfill
+tools_b_invoices	MCP	create_invoice create_invoice_line_item delete_invoice_line_item issue_invoice update_invoice fetch_invoice list_invoices_summary pay_invoice list_invoices create_credit_note fetch_credit_note list_credit_notes void_invoice mark_invoice_as_paid
+tools_b_invoices	HTTP	create-customer create-item fetch-invoice list-invoices-summary list-invoices fetch-credit-note list-credit-notes list-balance-transactions fetch-customer
+tools_b_coupons	MCP	create_coupon list_coupons fetch_coupon list_coupon_subscriptions archive_coupon
+tools_b_coupons	HTTP	create-customer create-item create-plan fetch-coupon list-coupons create-subscription list-coupon-subscriptions list-invoices fetch-subscription
+tools_b_alerts	MCP	create_customer_alert fetch_alert delete_alert create_plan_alert disable_alert list_alerts create_subscription_alert enable_alert update_alert
+tools_b_alerts	HTTP	create-customer create-item create-metric create-plan create-subscription create-webhook-endpoint create-ledger-entry fetch-alert list-alerts ingest fetch-upcoming-invoice
+tools_b_licenses	MCP	create_license_type fetch_license_type list_license_types create_license fetch_license fetch_license_external_id list_licenses get_license_usage_by_id get_license_usage_by_type deactivate_license
+tools_b_licenses	HTTP	fetch-license-type list-license-types create-customer create-item create-metric create-plan create-subscription list-invoices fetch-license fetch-license-external-id list-licenses ingest get-license-usage-by-id get-license-usage-by-type

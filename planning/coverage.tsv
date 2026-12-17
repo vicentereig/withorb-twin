@@ -1,0 +1,443 @@
+interface	identifier	contract	task	workflow
+HTTP	list-billing-entities	GET /account/billing_entities	ORB-6	orb-customers
+HTTP	create-billing-entity	POST /account/billing_entities	ORB-6	orb-customers
+HTTP	fetch-billing-entity-external-id	GET /account/billing_entities/external_billing_entity_id/{external_billing_entity_id}	ORB-6	orb-customers
+HTTP	update-billing-entity-external-id	PUT /account/billing_entities/external_billing_entity_id/{external_billing_entity_id}	ORB-6	orb-customers
+HTTP	archive-billing-entity-external-id	POST /account/billing_entities/external_billing_entity_id/{external_billing_entity_id}/archive	ORB-6	orb-customers
+HTTP	unarchive-billing-entity-external-id	POST /account/billing_entities/external_billing_entity_id/{external_billing_entity_id}/unarchive	ORB-6	orb-customers
+HTTP	fetch-billing-entity	GET /account/billing_entities/{billing_entity_id}	ORB-6	orb-customers
+HTTP	update-billing-entity	PUT /account/billing_entities/{billing_entity_id}	ORB-6	orb-customers
+HTTP	archive-billing-entity	POST /account/billing_entities/{billing_entity_id}/archive	ORB-6	orb-customers
+HTTP	unarchive-billing-entity	POST /account/billing_entities/{billing_entity_id}/unarchive	ORB-6	orb-customers
+HTTP	list-payment-gateway-connections	GET /account/payment_gateway_connections	ORB-6	orb-customers
+HTTP	fetch-payment-gateway-connection	GET /account/payment_gateway_connections/{payment_gateway_connection_id}	ORB-6	orb-customers
+HTTP	list-alerts	GET /alerts	ORB-23	orb-delivery
+HTTP	create-customer-alert	POST /alerts/customer_id/{customer_id}	ORB-23	orb-delivery
+HTTP	create-customer-alert-external-customer-id	POST /alerts/external_customer_id/{external_customer_id}	ORB-23	orb-delivery
+HTTP	create-plan-alert	POST /alerts/plan_id/{plan_id}	ORB-23	orb-delivery
+HTTP	create-subscription-alert	POST /alerts/subscription_id/{subscription_id}	ORB-23	orb-delivery
+HTTP	update-alert	PUT /alerts/{alert_configuration_id}	ORB-23	orb-delivery
+HTTP	delete-alert	DELETE /alerts/{alert_configuration_id}	ORB-23	orb-delivery
+HTTP	disable-alert	POST /alerts/{alert_configuration_id}/disable	ORB-23	orb-delivery
+HTTP	enable-alert	POST /alerts/{alert_configuration_id}/enable	ORB-23	orb-delivery
+HTTP	fetch-alert	GET /alerts/{alert_id}	ORB-23	orb-delivery
+HTTP	list-coupons	GET /coupons	ORB-15	orb-terms
+HTTP	create-coupon	POST /coupons	ORB-15	orb-terms
+HTTP	fetch-coupon	GET /coupons/{coupon_id}	ORB-15	orb-terms
+HTTP	archive-coupon	POST /coupons/{coupon_id}/archive	ORB-15	orb-terms
+HTTP	list-coupon-subscriptions	GET /coupons/{coupon_id}/subscriptions	ORB-15	orb-terms
+HTTP	fetch-credit-block	GET /credit_blocks/{block_id}	ORB-17	orb-ledger
+HTTP	update-credit-block	PUT /credit_blocks/{block_id}	ORB-17	orb-ledger
+HTTP	delete-credit-block	DELETE /credit_blocks/{block_id}	ORB-17	orb-ledger
+HTTP	list-credit-block-invoices	GET /credit_blocks/{block_id}/invoices	ORB-17	orb-ledger
+HTTP	list-credit-notes	GET /credit_notes	ORB-21	orb-billing
+HTTP	create-credit-note	POST /credit_notes	ORB-21	orb-billing
+HTTP	fetch-credit-note	GET /credit_notes/{credit_note_id}	ORB-21	orb-billing
+HTTP	list-customers	GET /customers	ORB-5	orb-customers
+HTTP	create-customer	POST /customers	ORB-5	orb-customers
+HTTP	fetch-customer-external-id	GET /customers/external_customer_id/{external_customer_id}	ORB-5	orb-customers
+HTTP	update-customer-external-id	PUT /customers/external_customer_id/{external_customer_id}	ORB-5	orb-customers
+HTTP	fetch-customer-costs-external-id	GET /customers/external_customer_id/{external_customer_id}/costs	ORB-19	orb-catalog
+HTTP	fetch-customer-credits-external-id	GET /customers/external_customer_id/{external_customer_id}/credits	ORB-17	orb-ledger
+HTTP	fetch-customer-credit-balance-summary-external-id	GET /customers/external_customer_id/{external_customer_id}/credits/balance	ORB-17	orb-ledger
+HTTP	fetch-customer-credits-ledger-external-id	GET /customers/external_customer_id/{external_customer_id}/credits/ledger	ORB-17	orb-ledger
+HTTP	create-ledger-entry-external-id	POST /customers/external_customer_id/{external_customer_id}/credits/ledger_entry	ORB-17	orb-ledger
+HTTP	list-top-ups-external-id	GET /customers/external_customer_id/{external_customer_id}/credits/top_ups	ORB-17	orb-ledger
+HTTP	create-top-up-external-id	POST /customers/external_customer_id/{external_customer_id}/credits/top_ups	ORB-17	orb-ledger
+HTTP	delete-top-up-external-id	DELETE /customers/external_customer_id/{external_customer_id}/credits/top_ups/{top_up_id}	ORB-17	orb-ledger
+HTTP	list-customer-payment-gateway-connections-external-id	GET /customers/external_customer_id/{external_customer_id}/payment_gateway_connections	ORB-6	orb-customers
+HTTP	create-customer-payment-gateway-connection-external-id	POST /customers/external_customer_id/{external_customer_id}/payment_gateway_connections	ORB-6	orb-customers
+HTTP	update-customer-payment-gateway-connection-external-id	PUT /customers/external_customer_id/{external_customer_id}/payment_gateway_connections/{payment_gateway_connection_id}	ORB-6	orb-customers
+HTTP	delete-customer-payment-gateway-connection-external-id	DELETE /customers/external_customer_id/{external_customer_id}/payment_gateway_connections/{payment_gateway_connection_id}	ORB-6	orb-customers
+HTTP	create-customer-portal-session-by-external-id	POST /customers/external_customer_id/{external_customer_id}/portal_sessions	ORB-6	orb-customers
+HTTP	reset-customer-portal-url-by-external-id	POST /customers/external_customer_id/{external_customer_id}/reset_portal_url	ORB-6	orb-customers
+HTTP	sync-customer-payment-methods-from-gateway-by-external-id	POST /customers/external_customer_id/{external_customer_id}/sync_payment_methods_from_gateway	ORB-6	orb-customers
+HTTP	fetch-customer	GET /customers/{customer_id}	ORB-5	orb-customers
+HTTP	update-customer	PUT /customers/{customer_id}	ORB-5	orb-customers
+HTTP	delete-customer	DELETE /customers/{customer_id}	ORB-5	orb-customers
+HTTP	list-balance-transactions	GET /customers/{customer_id}/balance_transactions	ORB-17	orb-ledger
+HTTP	create-customer-balance-transaction	POST /customers/{customer_id}/balance_transactions	ORB-17	orb-ledger
+HTTP	fetch-customer-costs	GET /customers/{customer_id}/costs	ORB-19	orb-catalog
+HTTP	fetch-customer-credits	GET /customers/{customer_id}/credits	ORB-17	orb-ledger
+HTTP	fetch-customer-credit-balance-summary	GET /customers/{customer_id}/credits/balance	ORB-17	orb-ledger
+HTTP	fetch-customer-credits-ledger	GET /customers/{customer_id}/credits/ledger	ORB-17	orb-ledger
+HTTP	create-ledger-entry	POST /customers/{customer_id}/credits/ledger_entry	ORB-17	orb-ledger
+HTTP	list-top-ups	GET /customers/{customer_id}/credits/top_ups	ORB-17	orb-ledger
+HTTP	create-top-up	POST /customers/{customer_id}/credits/top_ups	ORB-17	orb-ledger
+HTTP	delete-top-up	DELETE /customers/{customer_id}/credits/top_ups/{top_up_id}	ORB-17	orb-ledger
+HTTP	list-customer-payment-gateway-connections	GET /customers/{customer_id}/payment_gateway_connections	ORB-6	orb-customers
+HTTP	create-customer-payment-gateway-connection	POST /customers/{customer_id}/payment_gateway_connections	ORB-6	orb-customers
+HTTP	update-customer-payment-gateway-connection	PUT /customers/{customer_id}/payment_gateway_connections/{payment_gateway_connection_id}	ORB-6	orb-customers
+HTTP	delete-customer-payment-gateway-connection	DELETE /customers/{customer_id}/payment_gateway_connections/{payment_gateway_connection_id}	ORB-6	orb-customers
+HTTP	create-customer-portal-session	POST /customers/{customer_id}/portal_sessions	ORB-6	orb-customers
+HTTP	reset-customer-portal-url	POST /customers/{customer_id}/reset_portal_url	ORB-6	orb-customers
+HTTP	sync-customer-payment-methods-from-gateway	POST /customers/{customer_id}/sync_payment_methods_from_gateway	ORB-6	orb-customers
+HTTP	list-dimensional-price-groups	GET /dimensional_price_groups	ORB-12	orb-catalog
+HTTP	create-dimensional-price-group	POST /dimensional_price_groups	ORB-12	orb-catalog
+HTTP	fetch-dimensional-price-group-external-id	GET /dimensional_price_groups/external_dimensional_price_group_id/{external_dimensional_price_group_id}	ORB-12	orb-catalog
+HTTP	update-dimensional-price-group-external	PUT /dimensional_price_groups/external_dimensional_price_group_id/{external_dimensional_price_group_id}	ORB-12	orb-catalog
+HTTP	fetch-dimensional-price-group	GET /dimensional_price_groups/{dimensional_price_group_id}	ORB-12	orb-catalog
+HTTP	update-dimensional-price-group	PUT /dimensional_price_groups/{dimensional_price_group_id}	ORB-12	orb-catalog
+HTTP	list-dimensional-price-group-prices	GET /dimensional_price_groups/{dimensional_price_group_id}/prices	ORB-12	orb-catalog
+HTTP	create-dimensional-price-group-prices	POST /dimensional_price_groups/{dimensional_price_group_id}/prices	ORB-12	orb-catalog
+HTTP	list-backfills	GET /events/backfills	ORB-8	orb-usage
+HTTP	create-backfill	POST /events/backfills	ORB-8	orb-usage
+HTTP	fetch-backfill	GET /events/backfills/{backfill_id}	ORB-8	orb-usage
+HTTP	close-backfill	POST /events/backfills/{backfill_id}/close	ORB-8	orb-usage
+HTTP	revert-backfill	POST /events/backfills/{backfill_id}/revert	ORB-8	orb-usage
+HTTP	search-events	POST /events/search	ORB-7	orb-usage
+HTTP	get-event-volume	GET /events/volume	ORB-7	orb-usage
+HTTP	amend-event	PUT /events/{event_id}	ORB-8	orb-usage
+HTTP	deprecate-event	PUT /events/{event_id}/deprecate	ORB-8	orb-usage
+HTTP	ingest	POST /ingest	ORB-7	orb-usage
+HTTP	create-invoice-line-item	POST /invoice_line_items	ORB-20	orb-billing
+HTTP	list-invoices	GET /invoices	ORB-20	orb-billing
+HTTP	create-invoice	POST /invoices	ORB-20	orb-billing
+HTTP	list-invoices-summary	GET /invoices/summary	ORB-20	orb-billing
+HTTP	issue-invoice-summary	POST /invoices/summary/{invoice_id}/issue	ORB-20	orb-billing
+HTTP	fetch-upcoming-invoice	GET /invoices/upcoming	ORB-20	orb-billing
+HTTP	fetch-invoice	GET /invoices/{invoice_id}	ORB-20	orb-billing
+HTTP	update-invoice	PUT /invoices/{invoice_id}	ORB-20	orb-billing
+HTTP	delete-invoice-line-item	DELETE /invoices/{invoice_id}/invoice_line_items/{line_item_id}	ORB-20	orb-billing
+HTTP	issue-invoice	POST /invoices/{invoice_id}/issue	ORB-20	orb-billing
+HTTP	mark-invoice-as-paid	POST /invoices/{invoice_id}/mark_paid	ORB-21	orb-billing
+HTTP	pay-invoice	POST /invoices/{invoice_id}/pay	ORB-21	orb-billing
+HTTP	regenerate-invoice-pdf	POST /invoices/{invoice_id}/regenerate_invoice_pdf	ORB-20	orb-billing
+HTTP	regenerate-receipt-pdf	POST /invoices/{invoice_id}/regenerate_receipt_pdf	ORB-21	orb-billing
+HTTP	reset-hosted-invoice-url	POST /invoices/{invoice_id}/reset_hosted_invoice_url	ORB-20	orb-billing
+HTTP	void-invoice	POST /invoices/{invoice_id}/void	ORB-21	orb-billing
+HTTP	list-items	GET /items	ORB-12	orb-catalog
+HTTP	create-item	POST /items	ORB-12	orb-catalog
+HTTP	fetch-item	GET /items/{item_id}	ORB-12	orb-catalog
+HTTP	update-item	PUT /items/{item_id}	ORB-12	orb-catalog
+HTTP	archive-item	POST /items/{item_id}/archive	ORB-12	orb-catalog
+HTTP	list-license-types	GET /license_types	ORB-16	orb-terms
+HTTP	create-license-type	POST /license_types	ORB-16	orb-terms
+HTTP	fetch-license-type	GET /license_types/{license_type_id}	ORB-16	orb-terms
+HTTP	list-licenses	GET /licenses	ORB-16	orb-terms
+HTTP	create-license	POST /licenses	ORB-16	orb-terms
+HTTP	bulk-set-license-state	POST /licenses/bulk	ORB-16	orb-terms
+HTTP	fetch-license-external-id	GET /licenses/external_license_id/{external_license_id}	ORB-16	orb-terms
+HTTP	get-license-usage-by-external-id	GET /licenses/external_licenses/{external_license_id}/usage	ORB-16	orb-terms
+HTTP	get-license-usage-by-type	GET /licenses/usage	ORB-16	orb-terms
+HTTP	fetch-license	GET /licenses/{license_id}	ORB-16	orb-terms
+HTTP	deactivate-license	POST /licenses/{license_id}/deactivate	ORB-16	orb-terms
+HTTP	get-license-usage-by-id	GET /licenses/{license_id}/usage	ORB-16	orb-terms
+HTTP	list-metrics	GET /metrics	ORB-9	orb-usage
+HTTP	create-metric	POST /metrics	ORB-9	orb-usage
+HTTP	fetch-metric	GET /metrics/{metric_id}	ORB-9	orb-usage
+HTTP	update-metric	PUT /metrics/{metric_id}	ORB-9	orb-usage
+HTTP	archive-metric	POST /metrics/{metric_id}/archive	ORB-9	orb-usage
+HTTP	publish-metric	POST /metrics/{metric_id}/publish	ORB-9	orb-usage
+HTTP	unarchive-metric	POST /metrics/{metric_id}/unarchive	ORB-9	orb-usage
+HTTP	list-all-migrations	GET /migrations	ORB-15	orb-terms
+HTTP	create-migration	POST /migrations	ORB-15	orb-terms
+HTTP	fetch-migration-by-id	GET /migrations/{migration_id}	ORB-15	orb-terms
+HTTP	cancel-migration-by-id	POST /migrations/{migration_id}/cancel	ORB-15	orb-terms
+HTTP	list-migration-subscriptions	GET /migrations/{migration_id}/subscriptions	ORB-15	orb-terms
+HTTP	ping	GET /ping	ORB-4	orb-runtime
+HTTP	list-plans	GET /plans	ORB-12	orb-catalog
+HTTP	create-plan	POST /plans	ORB-12	orb-catalog
+HTTP	fetch-plan-external-id	GET /plans/external_plan_id/{external_plan_id}	ORB-12	orb-catalog
+HTTP	update-plan-external	PUT /plans/external_plan_id/{external_plan_id}	ORB-12	orb-catalog
+HTTP	fetch-plan-version-draft-external-id	GET /plans/external_plan_id/{external_plan_id}/draft	ORB-12	orb-catalog
+HTTP	save-plan-version-draft-external-id	PUT /plans/external_plan_id/{external_plan_id}/draft	ORB-12	orb-catalog
+HTTP	discard-plan-version-draft-external-id	DELETE /plans/external_plan_id/{external_plan_id}/draft	ORB-12	orb-catalog
+HTTP	publish-plan-version-draft-external-id	POST /plans/external_plan_id/{external_plan_id}/draft/publish	ORB-12	orb-catalog
+HTTP	set-default-version-external-id	POST /plans/external_plan_id/{external_plan_id}/set_default_version	ORB-12	orb-catalog
+HTTP	create-plan-version-external-id	POST /plans/external_plan_id/{external_plan_id}/versions	ORB-12	orb-catalog
+HTTP	fetch-plan-version-external-id	GET /plans/external_plan_id/{external_plan_id}/versions/{version}	ORB-12	orb-catalog
+HTTP	fetch-plan	GET /plans/{plan_id}	ORB-12	orb-catalog
+HTTP	update-plan	PUT /plans/{plan_id}	ORB-12	orb-catalog
+HTTP	fetch-plan-version-draft	GET /plans/{plan_id}/draft	ORB-12	orb-catalog
+HTTP	save-plan-version-draft	PUT /plans/{plan_id}/draft	ORB-12	orb-catalog
+HTTP	discard-plan-version-draft	DELETE /plans/{plan_id}/draft	ORB-12	orb-catalog
+HTTP	publish-plan-version-draft	POST /plans/{plan_id}/draft/publish	ORB-12	orb-catalog
+HTTP	list-migrations	GET /plans/{plan_id}/migrations	ORB-15	orb-terms
+HTTP	fetch-migration	GET /plans/{plan_id}/migrations/{migration_id}	ORB-15	orb-terms
+HTTP	cancel-migration	POST /plans/{plan_id}/migrations/{migration_id}/cancel	ORB-15	orb-terms
+HTTP	set-default-version	POST /plans/{plan_id}/set_default_version	ORB-12	orb-catalog
+HTTP	create-plan-version	POST /plans/{plan_id}/versions	ORB-12	orb-catalog
+HTTP	fetch-plan-version	GET /plans/{plan_id}/versions/{version}	ORB-12	orb-catalog
+HTTP	list-prices	GET /prices	ORB-12	orb-catalog
+HTTP	create-price	POST /prices	ORB-12	orb-catalog
+HTTP	evaluate-multiple-prices	POST /prices/evaluate	ORB-13	orb-catalog
+HTTP	evaluate-preview-events	POST /prices/evaluate_preview_events	ORB-13	orb-catalog
+HTTP	fetch-price-external-id	GET /prices/external_price_id/{external_price_id}	ORB-12	orb-catalog
+HTTP	update-price-by-external-id	PUT /prices/external_price_id/{external_price_id}	ORB-12	orb-catalog
+HTTP	fetch-price	GET /prices/{price_id}	ORB-12	orb-catalog
+HTTP	update-price	PUT /prices/{price_id}	ORB-12	orb-catalog
+HTTP	evaluate-price	POST /prices/{price_id}/evaluate	ORB-13	orb-catalog
+HTTP	list-subscription-changes	GET /subscription_changes	ORB-15	orb-terms
+HTTP	fetch-subscription-change	GET /subscription_changes/{subscription_change_id}	ORB-15	orb-terms
+HTTP	apply-subscription-change	POST /subscription_changes/{subscription_change_id}/apply	ORB-15	orb-terms
+HTTP	cancel-subscription-change	POST /subscription_changes/{subscription_change_id}/cancel	ORB-15	orb-terms
+HTTP	list-subscriptions	GET /subscriptions	ORB-14	orb-terms
+HTTP	create-subscription	POST /subscriptions	ORB-14	orb-terms
+HTTP	list-subscriptions-summary	GET /subscriptions/summary	ORB-14	orb-terms
+HTTP	fetch-subscription	GET /subscriptions/{subscription_id}	ORB-14	orb-terms
+HTTP	update-subscription	PUT /subscriptions/{subscription_id}	ORB-14	orb-terms
+HTTP	cancel-subscription	POST /subscriptions/{subscription_id}/cancel	ORB-14	orb-terms
+HTTP	fetch-subscription-costs	GET /subscriptions/{subscription_id}/costs	ORB-19	orb-catalog
+HTTP	add-edit-price-intervals	POST /subscriptions/{subscription_id}/price_intervals	ORB-14	orb-terms
+HTTP	redeem-coupon	POST /subscriptions/{subscription_id}/redeem_coupon	ORB-15	orb-terms
+HTTP	fetch-subscription-schedule	GET /subscriptions/{subscription_id}/schedule	ORB-14	orb-terms
+HTTP	schedule-plan-change	POST /subscriptions/{subscription_id}/schedule_plan_change	ORB-14	orb-terms
+HTTP	trigger-phase	POST /subscriptions/{subscription_id}/trigger_phase	ORB-14	orb-terms
+HTTP	unschedule-cancellation	POST /subscriptions/{subscription_id}/unschedule_cancellation	ORB-14	orb-terms
+HTTP	unschedule-fixed-fee-quantity	POST /subscriptions/{subscription_id}/unschedule_fixed_fee_quantity_updates	ORB-14	orb-terms
+HTTP	unschedule-plan-change	POST /subscriptions/{subscription_id}/unschedule_pending_plan_changes	ORB-14	orb-terms
+HTTP	update-fixed-fee-quantity	POST /subscriptions/{subscription_id}/update_fixed_fee_quantity	ORB-14	orb-terms
+HTTP	update-trial	POST /subscriptions/{subscription_id}/update_trial	ORB-14	orb-terms
+HTTP	fetch-subscription-usage	GET /subscriptions/{subscription_id}/usage	ORB-9	orb-usage
+HTTP	list-webhook-endpoints	GET /webhook_endpoints	ORB-22	orb-delivery
+HTTP	create-webhook-endpoint	POST /webhook_endpoints	ORB-22	orb-delivery
+HTTP	fetch-webhook-endpoint	GET /webhook_endpoints/{webhook_endpoint_id}	ORB-22	orb-delivery
+HTTP	update-webhook-endpoint	PUT /webhook_endpoints/{webhook_endpoint_id}	ORB-22	orb-delivery
+HTTP	delete-webhook-endpoint	DELETE /webhook_endpoints/{webhook_endpoint_id}	ORB-22	orb-delivery
+HTTP	disable-webhook-endpoint	POST /webhook_endpoints/{webhook_endpoint_id}/disable	ORB-22	orb-delivery
+HTTP	enable-webhook-endpoint	POST /webhook_endpoints/{webhook_endpoint_id}/enable	ORB-22	orb-delivery
+Webhook	backfill.reflected	System webhooks	ORB-22	orb-delivery
+Webhook	backfill.reverted	System webhooks	ORB-22	orb-delivery
+Webhook	billable_metric.edited	Price and billable metric webhooks	ORB-22	orb-delivery
+Webhook	billing_entity.archived	Billing entity webhooks	ORB-22	orb-delivery
+Webhook	billing_entity.created	Billing entity webhooks	ORB-22	orb-delivery
+Webhook	billing_entity.edited	Billing entity webhooks	ORB-22	orb-delivery
+Webhook	credit_block.accounting_sync_failed	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	credit_block.accounting_sync_succeeded	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	credit_note.accounting_sync_failed	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	credit_note.accounting_sync_succeeded	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	credit_note.issued	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	credit_note.marked_as_void	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	customer.accounting_sync_failed	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	customer.accounting_sync_succeeded	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	customer.balance_transaction_created	Customer webhooks	ORB-22	orb-delivery
+Webhook	customer.created	Customer webhooks	ORB-22	orb-delivery
+Webhook	customer.credit_balance_depleted	Customer webhooks	ORB-22	orb-delivery
+Webhook	customer.credit_balance_dropped	Customer webhooks	ORB-22	orb-delivery
+Webhook	customer.credit_balance_recovered	Customer webhooks	ORB-22	orb-delivery
+Webhook	customer.credit_ledger_incremented	Customer webhooks	ORB-22	orb-delivery
+Webhook	customer.edited	Customer webhooks	ORB-22	orb-delivery
+Webhook	data_exports.transfer_error	System webhooks	ORB-22	orb-delivery
+Webhook	data_exports.transfer_success	System webhooks	ORB-22	orb-delivery
+Webhook	event.unmatched_event	System webhooks	ORB-22	orb-delivery
+Webhook	ingestion.unmatched_customer_ids	System webhooks	ORB-22	orb-delivery
+Webhook	invoice.accounting_sync_failed	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	invoice.accounting_sync_failed.standard	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	invoice.accounting_sync_succeeded	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	invoice.accounting_sync_succeeded.standard	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	invoice.automation_schedule_step_executed	Automation webhooks	ORB-22	orb-delivery
+Webhook	invoice.cost_data_exported	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.dunning_schedule_created	Dunning webhooks	ORB-22	orb-delivery
+Webhook	invoice.dunning_schedule_created.standard	Dunning webhooks	ORB-22	orb-delivery
+Webhook	invoice.dunning_schedule_ended	Dunning webhooks	ORB-22	orb-delivery
+Webhook	invoice.dunning_schedule_ended.standard	Dunning webhooks	ORB-22	orb-delivery
+Webhook	invoice.dunning_schedule_reset	Dunning webhooks	ORB-22	orb-delivery
+Webhook	invoice.dunning_schedule_reset.standard	Dunning webhooks	ORB-22	orb-delivery
+Webhook	invoice.dunning_schedule_step_executed	Dunning webhooks	ORB-22	orb-delivery
+Webhook	invoice.dunning_schedule_step_executed.standard	Dunning webhooks	ORB-22	orb-delivery
+Webhook	invoice.edited	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.edited.standard	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.invoice_date_elapsed	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.issue_failed	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.issue_failed.standard	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.issued	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.issued.standard	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.issued_summary	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.manually_marked_as_paid	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.manually_marked_as_paid.standard	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.manually_marked_as_void	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.manually_marked_as_void.standard	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.payment_failed	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.payment_failed.standard	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.payment_processing	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.payment_processing.standard	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.payment_succeeded	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.payment_succeeded.standard	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.sync_failed	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.sync_failed.standard	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.sync_succeeded	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.sync_succeeded.standard	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.undo_mark_as_paid	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice.undo_mark_as_paid.standard	Invoice and credit note webhooks	ORB-22	orb-delivery
+Webhook	invoice_due_date_recalculation.canceled	System webhooks	ORB-22	orb-delivery
+Webhook	invoice_due_date_recalculation.completed	System webhooks	ORB-22	orb-delivery
+Webhook	invoice_due_date_recalculation.started	System webhooks	ORB-22	orb-delivery
+Webhook	metric.events_dropped_by_watermark	System webhooks	ORB-22	orb-delivery
+Webhook	payment_method.created	Payment method webhooks	ORB-22	orb-delivery
+Webhook	payment_method.deleted	Payment method webhooks	ORB-22	orb-delivery
+Webhook	plan.created	Plan webhooks	ORB-22	orb-delivery
+Webhook	plan.default_version_set	Plan webhooks	ORB-22	orb-delivery
+Webhook	plan.edited	Plan webhooks	ORB-22	orb-delivery
+Webhook	plan.migration_canceled	Plan webhooks	ORB-22	orb-delivery
+Webhook	plan.migration_completed	Plan webhooks	ORB-22	orb-delivery
+Webhook	plan.migration_scheduled	Plan webhooks	ORB-22	orb-delivery
+Webhook	plan.migration_started	Plan webhooks	ORB-22	orb-delivery
+Webhook	plan.version_created	Plan webhooks	ORB-22	orb-delivery
+Webhook	plan.version_draft_created	Plan webhooks	ORB-22	orb-delivery
+Webhook	plan.version_draft_discarded	Plan webhooks	ORB-22	orb-delivery
+Webhook	plan.version_draft_updated	Plan webhooks	ORB-22	orb-delivery
+Webhook	price.edited	Price and billable metric webhooks	ORB-22	orb-delivery
+Webhook	resource_event.test	System webhooks	ORB-22	orb-delivery
+Webhook	sales_order.accounting_sync_failed	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	sales_order.accounting_sync_failed.standard	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	sales_order.accounting_sync_succeeded	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	sales_order.accounting_sync_succeeded.standard	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	subscription.accounting_sync_failed	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	subscription.accounting_sync_failed.standard	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	subscription.accounting_sync_succeeded	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	subscription.accounting_sync_succeeded.standard	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	subscription.alert_disabled	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.cancellation_scheduled	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.cancellation_scheduled.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.cancellation_unscheduled	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.cancellation_unscheduled.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.cost_exceeded	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.cost_exceeded.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.created	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.created.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.edited	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.edited.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.ended	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.ended.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.fixed_fee_quantity_updated	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.fixed_fee_quantity_updated.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.grouped_cost_exceeded	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.invoicing_threshold_exceeded	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.license_allocation_reset	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.license_balance_threshold_reached	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.plan_change_scheduled	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.plan_change_scheduled.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.plan_changed	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.plan_changed.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.plan_version_change_scheduled	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.plan_version_change_scheduled.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.plan_version_changed	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.plan_version_changed.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.spend_exceeded	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.spend_exceeded.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.started	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.started.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.trial_ended	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.trial_ended.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.usage_exceeded	Subscription webhooks	ORB-22	orb-delivery
+Webhook	subscription.usage_exceeded.standard	Subscription webhooks	ORB-22	orb-delivery
+Webhook	transaction.accounting_sync_failed	Accounting sync webhooks	ORB-22	orb-delivery
+Webhook	transaction.accounting_sync_succeeded	Accounting sync webhooks	ORB-22	orb-delivery
+MCP	fetch_customer	fetch-customer	ORB-26	orb-adapters
+MCP	fetch_customer_external_id	fetch-customer-external-id	ORB-26	orb-adapters
+MCP	list_customers	list-customers	ORB-26	orb-adapters
+MCP	create_customer	create-customer	ORB-26	orb-adapters
+MCP	update_customer	update-customer	ORB-26	orb-adapters
+MCP	fetch_customer_costs	fetch-customer-costs	ORB-26	orb-adapters
+MCP	list_balance_transactions	list-balance-transactions	ORB-26	orb-adapters
+MCP	create_customer_balance_transaction	create-customer-balance-transaction	ORB-26	orb-adapters
+MCP	fetch_customer_credits	fetch-customer-credits	ORB-26	orb-adapters
+MCP	fetch_customer_credits_ledger	fetch-customer-credits-ledger	ORB-26	orb-adapters
+MCP	create_ledger_entry	create-ledger-entry	ORB-26	orb-adapters
+MCP	list_top_ups	list-top-ups	ORB-26	orb-adapters
+MCP	create_top_up	create-top-up	ORB-26	orb-adapters
+MCP	delete_top_up	delete-top-up	ORB-26	orb-adapters
+MCP	fetch_credit_block	fetch-credit-block	ORB-26	orb-adapters
+MCP	list_credit_block_invoices	list-credit-block-invoices	ORB-26	orb-adapters
+MCP	fetch_subscription	fetch-subscription	ORB-26	orb-adapters
+MCP	list_subscriptions	list-subscriptions	ORB-26	orb-adapters
+MCP	create_subscription	create-subscription	ORB-26	orb-adapters
+MCP	update_subscription	update-subscription	ORB-26	orb-adapters
+MCP	cancel_subscription	cancel-subscription	ORB-26	orb-adapters
+MCP	unschedule_cancellation	unschedule-cancellation	ORB-26	orb-adapters
+MCP	fetch_subscription_schedule	fetch-subscription-schedule	ORB-26	orb-adapters
+MCP	schedule_plan_change	schedule-plan-change	ORB-26	orb-adapters
+MCP	unschedule_plan_change	unschedule-plan-change	ORB-26	orb-adapters
+MCP	update_trial	update-trial	ORB-26	orb-adapters
+MCP	fetch_subscription_usage	fetch-subscription-usage	ORB-26	orb-adapters
+MCP	fetch_subscription_costs	fetch-subscription-costs	ORB-26	orb-adapters
+MCP	update_fixed_fee_quantity	update-fixed-fee-quantity	ORB-26	orb-adapters
+MCP	unschedule_fixed_fee_quantity	unschedule-fixed-fee-quantity	ORB-26	orb-adapters
+MCP	add_edit_price_intervals	add-edit-price-intervals	ORB-26	orb-adapters
+MCP	trigger_phase	trigger-phase	ORB-26	orb-adapters
+MCP	redeem_coupon	redeem-coupon	ORB-26	orb-adapters
+MCP	fetch_subscription_change	fetch-subscription-change	ORB-26	orb-adapters
+MCP	list_subscription_changes	list-subscription-changes	ORB-26	orb-adapters
+MCP	apply_subscription_change	apply-subscription-change	ORB-26	orb-adapters
+MCP	cancel_subscription_change	cancel-subscription-change	ORB-26	orb-adapters
+MCP	list_plans	list-plans	ORB-26	orb-adapters
+MCP	fetch_plan	fetch-plan	ORB-26	orb-adapters
+MCP	fetch_plan_external_id	fetch-plan-external-id	ORB-26	orb-adapters
+MCP	fetch_plan_version	fetch-plan-version	ORB-26	orb-adapters
+MCP	create_plan	create-plan	ORB-26	orb-adapters
+MCP	update_plan	update-plan	ORB-26	orb-adapters
+MCP	create_plan_version	create-plan-version	ORB-26	orb-adapters
+MCP	set_default_version	set-default-version	ORB-26	orb-adapters
+MCP	list_migrations	list-migrations	ORB-26	orb-adapters
+MCP	fetch_migration	fetch-migration	ORB-26	orb-adapters
+MCP	cancel_migration	cancel-migration	ORB-26	orb-adapters
+MCP	list_prices	list-prices	ORB-26	orb-adapters
+MCP	fetch_price	fetch-price	ORB-26	orb-adapters
+MCP	fetch_price_external_id	fetch-price-external-id	ORB-26	orb-adapters
+MCP	create_price	create-price	ORB-26	orb-adapters
+MCP	update_price	update-price	ORB-26	orb-adapters
+MCP	evaluate_price	evaluate-price	ORB-26	orb-adapters
+MCP	evaluate_multiple_prices	evaluate-multiple-prices	ORB-26	orb-adapters
+MCP	evaluate_preview_events	evaluate-preview-events	ORB-26	orb-adapters
+MCP	list_dimensional_price_groups	list-dimensional-price-groups	ORB-26	orb-adapters
+MCP	fetch_dimensional_price_group	fetch-dimensional-price-group	ORB-26	orb-adapters
+MCP	fetch_dimensional_price_group_external_id	fetch-dimensional-price-group-external-id	ORB-26	orb-adapters
+MCP	create_dimensional_price_group	create-dimensional-price-group	ORB-26	orb-adapters
+MCP	update_dimensional_price_group	update-dimensional-price-group	ORB-26	orb-adapters
+MCP	list_items	list-items	ORB-26	orb-adapters
+MCP	fetch_item	fetch-item	ORB-26	orb-adapters
+MCP	create_item	create-item	ORB-26	orb-adapters
+MCP	update_item	update-item	ORB-26	orb-adapters
+MCP	archive_item	archive-item	ORB-26	orb-adapters
+MCP	list_metrics	list-metrics	ORB-26	orb-adapters
+MCP	fetch_metric	fetch-metric	ORB-26	orb-adapters
+MCP	create_metric	create-metric	ORB-26	orb-adapters
+MCP	update_metric	update-metric	ORB-26	orb-adapters
+MCP	search_events	search-events	ORB-26	orb-adapters
+MCP	get_event_volume	get-event-volume	ORB-26	orb-adapters
+MCP	list_backfills	list-backfills	ORB-26	orb-adapters
+MCP	fetch_backfill	fetch-backfill	ORB-26	orb-adapters
+MCP	list_invoices	list-invoices	ORB-26	orb-adapters
+MCP	list_invoices_summary	list-invoices-summary	ORB-26	orb-adapters
+MCP	fetch_invoice	fetch-invoice	ORB-26	orb-adapters
+MCP	fetch_upcoming_invoice	fetch-upcoming-invoice	ORB-26	orb-adapters
+MCP	create_invoice	create-invoice	ORB-26	orb-adapters
+MCP	update_invoice	update-invoice	ORB-26	orb-adapters
+MCP	issue_invoice	issue-invoice	ORB-26	orb-adapters
+MCP	void_invoice	void-invoice	ORB-26	orb-adapters
+MCP	mark_invoice_as_paid	mark-invoice-as-paid	ORB-26	orb-adapters
+MCP	pay_invoice	pay-invoice	ORB-26	orb-adapters
+MCP	create_invoice_line_item	create-invoice-line-item	ORB-26	orb-adapters
+MCP	delete_invoice_line_item	delete-invoice-line-item	ORB-26	orb-adapters
+MCP	list_credit_notes	list-credit-notes	ORB-26	orb-adapters
+MCP	fetch_credit_note	fetch-credit-note	ORB-26	orb-adapters
+MCP	create_credit_note	create-credit-note	ORB-26	orb-adapters
+MCP	list_coupons	list-coupons	ORB-26	orb-adapters
+MCP	fetch_coupon	fetch-coupon	ORB-26	orb-adapters
+MCP	create_coupon	create-coupon	ORB-26	orb-adapters
+MCP	archive_coupon	archive-coupon	ORB-26	orb-adapters
+MCP	list_coupon_subscriptions	list-coupon-subscriptions	ORB-26	orb-adapters
+MCP	list_alerts	list-alerts	ORB-26	orb-adapters
+MCP	fetch_alert	fetch-alert	ORB-26	orb-adapters
+MCP	create_customer_alert	create-customer-alert	ORB-26	orb-adapters
+MCP	create_subscription_alert	create-subscription-alert	ORB-26	orb-adapters
+MCP	create_plan_alert	create-plan-alert	ORB-26	orb-adapters
+MCP	update_alert	update-alert	ORB-26	orb-adapters
+MCP	enable_alert	enable-alert	ORB-26	orb-adapters
+MCP	disable_alert	disable-alert	ORB-26	orb-adapters
+MCP	delete_alert	delete-alert	ORB-26	orb-adapters
+MCP	list_license_types	list-license-types	ORB-26	orb-adapters
+MCP	fetch_license_type	fetch-license-type	ORB-26	orb-adapters
+MCP	create_license_type	create-license-type	ORB-26	orb-adapters
+MCP	list_licenses	list-licenses	ORB-26	orb-adapters
+MCP	fetch_license	fetch-license	ORB-26	orb-adapters
+MCP	fetch_license_external_id	fetch-license-external-id	ORB-26	orb-adapters
+MCP	create_license	create-license	ORB-26	orb-adapters
+MCP	deactivate_license	deactivate-license	ORB-26	orb-adapters
+MCP	get_license_usage_by_id	get-license-usage-by-id	ORB-26	orb-adapters
+MCP	get_license_usage_by_type	get-license-usage-by-type	ORB-26	orb-adapters
+MCP	ping	ping	ORB-26	orb-adapters
+S3	S3 ObjectCreated via SQS	sources/llms-full.txt#L10541-L10691	ORB-10	orb-s3
+S3	S3 dead-letter bucket and redelivery	sources/llms-full.txt#L10541-L10691	ORB-11	orb-s3
+S3	S3 local/GHA equivalence	sources/llms-full.txt#L10541-L10691	ORB-27	orb-release

@@ -1,0 +1,21 @@
+//! Shared runtime and HTTP pipeline for the service and offline integration fixtures.
+pub mod alerts;
+pub mod costs;
+pub mod customers;
+pub mod events;
+pub mod fixture;
+pub mod http;
+pub mod invoices;
+mod json;
+pub mod ledger;
+pub mod licenses;
+pub mod mcp;
+pub mod metrics;
+pub mod payments;
+pub mod providers;
+pub mod rating;
+pub mod reporting;
+pub mod runtime;
+mod s3;
+pub mod subscriptions;
+pub mod webhooks;

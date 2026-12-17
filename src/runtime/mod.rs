@@ -1,0 +1,361 @@
+//! Small synthetic runs fit in a single versioned SQLite row. A checkpoint
+//! copies that row, so new domains cannot accidentally omit part of a restore.
+mod control;
+mod reservation;
+mod scheduler;
+pub(crate) use scheduler::Outcome;
+
+use crate::fixture::{Fixture, Startup, sha256};
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, Utc};
+pub use control::Control;
+use rusqlite::{Connection, TransactionBehavior, params};
+pub use scheduler::{JobKind, State};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+pub type Instant = DateTime<Utc>;
+pub type Active = Arc<OnceLock<Runtime>>;
+
+fn instant(input: &str) -> Result<Instant> {
+    let time = DateTime::parse_from_rfc3339(input)?;
+    ensure!(input.ends_with('Z') && time.timestamp_subsec_nanos() < 1_000_000_000);
+    Ok(time.to_utc())
+}
+
+fn valid_name(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Access {
+    None,
+    Read,
+    Write,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Permissions {
+    admin: bool,
+    resources: BTreeMap<String, Access>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    seed: Option<String>,
+    clock: Option<String>,
+    timezone: Option<String>,
+    keys: Option<Vec<String>>,
+    permissions: BTreeMap<String, Permissions>,
+    grace_seconds: BTreeMap<String, u32>,
+    flags: BTreeMap<String, bool>,
+    providers: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Scope {
+    run: String,
+    account: String,
+    mode: String,
+}
+
+impl Scope {
+    fn key(&self) -> Result<String> {
+        ensure!(valid_name(&self.run) && valid_name(&self.account));
+        ensure!(matches!(self.mode.as_str(), "test" | "live"));
+        Ok(serde_json::to_string(&(
+            &self.run,
+            &self.account,
+            &self.mode,
+        ))?)
+    }
+}
+
+struct Run {
+    s3: Option<crate::s3::SyncConfig>,
+    scope: Scope,
+    key: String,
+    fingerprint: String,
+    fixture: Fixture,
+    settings: Settings,
+    credentials: Vec<String>,
+    anchor: Instant,
+}
+
+impl Run {
+    fn new(base: &Startup, scope: Scope, mut settings: Settings) -> Result<Self> {
+        let key = scope.key()?;
+        crate::providers::validate(&settings.providers)?;
+        let mut fixture = base.fixture.clone();
+        fixture.insert("account".into(), scope.account.clone());
+        fixture.insert("mode".into(), scope.mode.clone());
+        for (field, value) in [
+            ("idSeed", settings.seed.take()),
+            ("timezone", settings.timezone.take()),
+            ("clock", settings.clock.take()),
+        ] {
+            if let Some(value) = value {
+                fixture.insert(field.into(), value);
+            }
+        }
+        let anchor = instant(&fixture["clock"])?;
+        ensure!(valid_name(&fixture["idSeed"]) && jiff_tzdb::get(&fixture["timezone"]).is_some());
+        let keys = settings
+            .keys
+            .take()
+            .unwrap_or_else(|| vec!["twin-synthetic-test".into()]);
+        ensure!(!keys.is_empty() && keys.iter().all(|k| valid_name(k) && k.starts_with("twin-")));
+        let credentials: Vec<_> = keys.iter().map(|k| sha256(k.as_bytes())).collect();
+
+        ensure!(settings.permissions.keys().all(|k| keys.contains(k)));
+        settings.permissions = std::mem::take(&mut settings.permissions)
+            .into_iter()
+            .map(|(key, policy)| (sha256(key.as_bytes()), policy))
+            .collect();
+
+        // Preserve the bootstrap digest for an unmodified fixture. Run IDs and
+        // ephemeral transport addresses are deliberately outside the digest.
+        let mut identity = serde_json::to_value(&fixture)?;
+        if keys != ["twin-synthetic-test"] {
+            identity["keyHashes"] = json!(credentials);
+        }
+        if !settings.permissions.is_empty() {
+            identity["permissions"] = json!(settings.permissions);
+        }
+        if !settings.grace_seconds.is_empty()
+            || !settings.flags.is_empty()
+            || !settings.providers.is_empty()
+        {
+            identity["settings"] =
+                json!([settings.grace_seconds, settings.flags, settings.providers]);
+        }
+        let fingerprint = sha256(&serde_json::to_vec(&identity)?);
+        Ok(Self {
+            s3: settings
+                .providers
+                .get("s3")
+                .map(crate::s3::SyncConfig::load)
+                .transpose()?,
+            scope,
+            key,
+            fingerprint,
+            fixture,
+            settings,
+            credentials,
+            anchor,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct Runtime {
+    pub(crate) costs: Arc<crate::costs::Cache>,
+    db: Arc<Mutex<Connection>>,
+    run: Arc<Run>,
+    reservations: Arc<reservation::Reservations>,
+}
+
+impl Runtime {
+    fn initialize(db: Arc<Mutex<Connection>>, run: Run) -> Result<Self> {
+        let runtime = Self {
+            costs: Arc::default(),
+            reservations: Arc::default(),
+            db,
+            run: Arc::new(run),
+        };
+        runtime.write(|tx| {
+            let run = &runtime.run;
+            tx.execute(
+                "INSERT INTO twin_v1(scope, label, fingerprint, state) VALUES (?1, '', ?2, ?3)
+                 ON CONFLICT(scope, label) DO NOTHING",
+                params![
+                    run.key,
+                    run.fingerprint,
+                    serde_json::to_vec(&State::new(run.anchor, &run.fingerprint))?
+                ],
+            )?;
+            runtime.load(tx, "")?;
+            Ok(())
+        })?;
+        Ok(runtime)
+    }
+
+    pub fn fixture(&self) -> &Fixture {
+        &self.run.fixture
+    }
+    pub fn grace_seconds(&self) -> &BTreeMap<String, u32> {
+        &self.run.settings.grace_seconds
+    }
+    pub fn flags(&self) -> &BTreeMap<String, bool> {
+        &self.run.settings.flags
+    }
+    pub fn providers(&self) -> &BTreeMap<String, Value> {
+        &self.run.settings.providers
+    }
+
+    pub(crate) fn s3(&self) -> Option<&crate::s3::SyncConfig> {
+        self.run.s3.as_ref()
+    }
+
+    pub(crate) fn scope_key(&self) -> &str {
+        &self.run.key
+    }
+
+    pub(crate) fn authenticate(&self, header: &str) -> Option<String> {
+        let (scheme, key) = header.split_once(' ')?;
+        let hash = sha256(key.as_bytes());
+        (scheme.eq_ignore_ascii_case("bearer") && self.run.credentials.contains(&hash))
+            .then_some(hash)
+    }
+
+    pub(crate) fn admin(&self, state: &State, key: &str) -> bool {
+        let hash = sha256(key.as_bytes());
+        self.run.credentials.contains(&hash)
+            && !state
+                .resources
+                .contains_key(&format!("http.revoked.{hash}"))
+            && self
+                .run
+                .settings
+                .permissions
+                .get(&hash)
+                .is_none_or(|policy| policy.admin)
+    }
+
+    pub(crate) fn permitted(&self, hash: &str, resource: &str, write: bool) -> bool {
+        let Some(policy) = self.run.settings.permissions.get(hash) else {
+            return true;
+        };
+        if policy.admin || resource == "ping" {
+            return true;
+        }
+        if write && resource == "billing_entities" {
+            return false;
+        }
+        match policy.resources.get(resource) {
+            Some(Access::Write) => true,
+            Some(Access::Read) => !write,
+            _ => false,
+        }
+    }
+
+    fn revoke(&self, key: &str) -> Result<()> {
+        let hash = sha256(key.as_bytes());
+        ensure!(self.run.credentials.contains(&hash));
+        self.transaction(|s| {
+            s.resources
+                .insert(format!("http.revoked.{hash}"), Value::Bool(true));
+            Ok(())
+        })
+    }
+
+    fn write<T>(&self, f: impl FnOnce(&mut rusqlite::Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Store unavailable"))?;
+        let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let result = f(&mut tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    fn load(&self, db: &Connection, label: &str) -> Result<State> {
+        let bytes: Vec<u8> = db
+            .query_row(
+                "SELECT state FROM twin_v1 WHERE scope=?1 AND label=?2 AND fingerprint=?3",
+                params![self.run.key, label, self.run.fingerprint],
+                |r| r.get(0),
+            )
+            .context("Unknown checkpoint or incompatible fixture")?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    fn save(&self, db: &Connection, state: &State) -> Result<()> {
+        ensure!(
+            db.execute(
+                "UPDATE twin_v1 SET state=?1 WHERE scope=?2 AND label='' AND fingerprint=?3",
+                params![
+                    serde_json::to_vec(state)?,
+                    self.run.key,
+                    self.run.fingerprint
+                ],
+            )? == 1
+        );
+        Ok(())
+    }
+
+    /// Synchronous transaction. Errors discard every state change, including IDs.
+    /// Handlers must keep network I/O and other external effects outside this call.
+    pub fn transaction<T>(&self, f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
+        self.transaction_if(|s| Ok((f(s)?, true)))
+    }
+
+    // Returning false discards the working snapshot, including queued effects and IDs.
+    pub(crate) fn transaction_if<T>(
+        &self,
+        f: impl FnOnce(&mut State) -> Result<(T, bool)>,
+    ) -> Result<T> {
+        self.write(|tx| {
+            let mut state = self.load(tx, "")?;
+            let (result, commit) =
+                crate::payments::tax::with_funding_settings(&mut state, self.providers(), f)?;
+            if commit {
+                self.save(tx, &state)?;
+            }
+            Ok(result)
+        })
+    }
+
+    pub fn read<T>(&self, f: impl FnOnce(&State) -> Result<T>) -> Result<T> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Store unavailable"))?;
+        f(&self.load(&db, "")?)
+    }
+
+    fn checkpoint(&self, label: &str) -> Result<()> {
+        ensure!(valid_name(label));
+        self.write(|tx| {
+            ensure!(
+                tx.execute(
+                    "INSERT INTO twin_v1 SELECT scope, ?1, fingerprint, state FROM twin_v1
+                 WHERE scope=?2 AND label='' AND fingerprint=?3",
+                    params![label, self.run.key, self.run.fingerprint],
+                )? == 1
+            );
+            Ok(())
+        })
+    }
+
+    fn restore(&self, label: &str) -> Result<()> {
+        ensure!(valid_name(label));
+        self.write(|tx| {
+            self.costs.clear();
+            self.save(tx, &self.load(tx, label)?)
+        })
+    }
+
+    fn reset(&self, revision: &str) -> Result<()> {
+        ensure!(revision == self.run.fixture["revision"]);
+        self.write(|tx| {
+            tx.execute(
+                "DELETE FROM twin_v1 WHERE scope=?1 AND label<>''",
+                [&self.run.key],
+            )?;
+            self.costs.clear();
+            self.save(tx, &State::new(self.run.anchor, &self.run.fingerprint))
+        })
+    }
+}
