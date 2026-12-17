@@ -6,7 +6,9 @@ Orb Twin is a local simulator for testing Orb billing integrations. Send usage e
 
 ## Quickstart
 
-Use a POSIX shell on macOS or Linux with [Rust 1.95.0](rust-toolchain.toml), Cargo, a C compiler and curl. On macOS, use a regular terminal so the service can install its [offline sandbox](DEVELOPMENT.md#isolation-and-limits).
+Use the [orb CLI](https://github.com/vicentereig/orb) or curl to ping the twin and search for events. The CLI integration test runs without curl. To upload an event to your own running twin, use curl. The CLI has no ingestion command in v0.2.0.
+
+Use a POSIX shell on macOS or Linux with [Rust 1.95.0](rust-toolchain.toml), Cargo and a C compiler. On macOS, use a regular terminal so the service can install its [offline sandbox](DEVELOPMENT.md#isolation-and-limits).
 
 From the repository root, cache dependencies once with registry access. The launcher builds and runs offline after that.
 
@@ -15,10 +17,45 @@ cargo fetch --locked
 ./orb-twin --port 18765
 ```
 
-Wait for the first JSON line to show `"ready":true` and `"baseUrl":"http://127.0.0.1:18765/v1"`. Leave the service running. In a second terminal, [check connectivity](tests/bootstrap.rs#L13) with the default synthetic key.
+Wait for the first JSON line to show `"ready":true` and `"baseUrl":"http://127.0.0.1:18765/v1"`. Leave the service running. In a second terminal, set the API address for either client.
 
 ```sh
 base=http://127.0.0.1:18765/v1
+```
+
+### Use the orb CLI
+
+Install [vicentereig/orb](https://github.com/vicentereig/orb) with Go 1.25 or later. Add the install directory to this terminal’s `PATH`.
+
+```sh
+go install github.com/vicentereig/orb/cmd/orb@v0.2.0
+gobin=$(go env GOBIN)
+gopath=$(go env GOPATH)
+export PATH="${gobin:-${gopath%%:*}/bin}:$PATH"
+```
+
+Use a shell function to keep the local URL and synthetic key together. It leaves your usual Orb credentials untouched.
+
+```sh
+twin_orb() {
+  ORB_BASE_URL="${base:?set base first}" ORB_API_KEY=twin-synthetic-test orb "$@"
+}
+twin_orb ping
+```
+
+Expect `"success":true` and `"response":"pong"`. To test a retry without curl, run the [CLI integration test](tests/orb_cli.rs) from the repository root.
+
+```sh
+cargo test --frozen --test orb_cli -- --ignored
+```
+
+The test starts a separate twin, sends the same upload twice over HTTP and uses the CLI to verify that one seven-unit event remains. It leaves your running twin unchanged. To search for the event yourself, upload it below.
+
+### Upload an event with curl
+
+[Check connectivity](tests/bootstrap.rs#L13) with the default synthetic key.
+
+```sh
 auth='Authorization: Bearer twin-synthetic-test'
 curl -isS -H "$auth" "$base/ping"
 ```
@@ -33,7 +70,18 @@ curl -isS -H "$auth" -H 'Content-Type: application/json' \
        "idempotency_key":"row"}]}' "$base/ingest"
 ```
 
-Run the same upload again. Both calls return HTTP 200 and `{"validation_failed":[]}`. The header `idempotent-replayed: true` on the second response confirms replay of request key `upload`. Look up the stored event by its own key, `row`.
+Run the same upload again. Both calls return HTTP 200 and `{"validation_failed":[]}`. The header `idempotent-replayed: true` on the second response confirms replay of request key `upload`.
+
+### Find the event with either client
+
+Search for event key `row` in the fixture’s time window. The CLI defaults to the previous week, which can miss the fixture.
+
+```sh
+twin_orb events search --id row \
+  --from 2026-02-28T23:59:00Z --to 2026-03-01T00:00:00Z
+```
+
+The CLI returns the events in `data.data`. With curl, use the same event key and time window.
 
 ```sh
 curl -sS -H "$auth" -H 'Content-Type: application/json' \
@@ -41,7 +89,7 @@ curl -sS -H "$auth" -H 'Content-Type: application/json' \
        "timeframe_end":"2026-03-01T00:00:00Z"}' "$base/events/search"
 ```
 
-Expect one entry in `data` with `id` equal to `row` and `properties.units` equal to `7`. Press **Ctrl-C** in the first terminal to stop the service and discard its in-memory state.
+The HTTP response lists events in `data`. Both clients should show one entry with `id` equal to `row` and `properties.units` equal to `7`. Press **Ctrl-C** in the first terminal to stop the service and discard its in-memory state.
 
 ## Run a billing scenario
 
