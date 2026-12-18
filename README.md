@@ -4,6 +4,10 @@ Orb Twin is a local simulator for testing Orb billing integrations. Send usage e
 
 **Can a retry charge a customer twice?** In the [tiered billing test](tests/release/scenarios.rs#L277), a client reports 150,000 units in two events and submits one event twice. The twin counts each event once. It charges USD 107.00 plus USD 8.56 in tax and settles the invoice with a single USD 115.56 debit from the customer's balance.
 
+[![Watch two uploads with the same request key leave one event and seven units in Orb Twin](showcase/poster.png)](showcase/github.mp4)
+
+[Watch the live monitor](showcase/github.mp4) (32 seconds, silent) · [Captions](showcase/github.vtt) · [Reproduce the recording](showcase/README.md)
+
 ## Quickstart
 
 Use the [orb CLI](https://github.com/vicentereig/orb) or curl to ping the twin and search for events. The CLI integration test runs without curl. To upload an event to your own running twin, use curl. The CLI has no ingestion command in v0.2.0.

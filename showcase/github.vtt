@@ -1,0 +1,37 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:03.500
+What happens if I send
+the same usage twice?
+
+00:00:03.500 --> 00:00:07.000
+POST /v1/ingest returns HTTP 200.
+The meter adds 7 units.
+
+00:00:07.000 --> 00:00:10.000
+Five virtual seconds later,
+I retry with the same key, "upload".
+
+00:00:10.000 --> 00:00:13.500
+HTTP 200 again.
+The idempotent-replayed header is true.
+
+00:00:13.500 --> 00:00:16.500
+I select request #5.
+The monitor shows no new effect.
+
+00:00:16.500 --> 00:00:19.000
+I search for "row" in the last
+minute of February 28 UTC.
+
+00:00:19.000 --> 00:00:22.000
+Request #6 returns one event
+with 7 units.
+
+00:00:22.000 --> 00:00:27.000
+The meter holds at 7 units.
+Only the first upload changed usage.
+
+00:00:27.000 --> 00:00:32.000
+Separate run at $1 per call.
+One $7 debit leaves $5 from $12.
