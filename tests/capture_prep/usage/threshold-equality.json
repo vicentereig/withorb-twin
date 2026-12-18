@@ -1,0 +1,45 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"GET","target":"/customers/customer-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"customer-1","external_customer_id":"synthetic-usage","timezone":"UTC","currency":"USD","balance":"0.00","auto_collection":false,"auto_issuance":false,"automatic_tax_enabled":false,"email_delivery":false,"payment_provider":null,"payment_provider_id":null}}
+    },
+    {
+      "offset_seconds": 2,
+      "request": {"account":"synthetic","method":"GET","target":"/subscriptions/subscription-1/usage?timeframe_start=2026-02-28T00:00:00Z&timeframe_end=2026-03-01T00:00:00Z","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"billable_metric":{"id":"metric-1"},"usage":[{"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","quantity":0}]}]}}
+    },
+    {
+      "offset_seconds": 4,
+      "request": {"account":"synthetic","method":"GET","target":"/invoices/upcoming?subscription_id=subscription-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"subscription":{"id":"subscription-1"},"customer":{"id":"customer-1"},"currency":"USD","line_items":[{"price":{"id":"price-1"},"quantity":0,"subtotal":"0.00"}],"subtotal":"0.00","total":"0.00","amount_due":"0.00","payment_attempts":[]}}
+    },
+    {
+      "offset_seconds": 6,
+      "request": {"account":"synthetic","method":"POST","target":"/prices/evaluate_preview_events","headers":{},"body":{"customer_id":"customer-1","timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","events":[{"event_name":"calls","timestamp":"2026-02-28T12:00:00Z","properties":{"units":10}}],"price_evaluations":[{"price":{"name":"Threshold","billable_metric_id":"metric-1","item_id":"item-1","model_type":"threshold_total_amount","currency":"USD","cadence":"monthly","threshold_total_amount_config":{"consumption_table":[{"threshold":"0","total_amount":"2"},{"threshold":"10","total_amount":"10"}]}}}]}},
+      "reply": {"status":400,"headers":{},"body":{"status":400,"type":"#400-constraint-violation","title":"Unsupported rating rule","detail":"Unsupported rating rule"}}
+    },
+    {
+      "offset_seconds": 8,
+      "request": {"account":"synthetic","method":"POST","target":"/prices/evaluate_preview_events","headers":{},"body":{"customer_id":"customer-1","timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","events":[{"event_name":"calls","timestamp":"2026-02-28T12:00:00Z","properties":{"units":10}}],"price_evaluations":[{"price":{"name":"Threshold","billable_metric_id":"metric-1","item_id":"item-1","model_type":"threshold_total_amount","currency":"USD","cadence":"monthly","threshold_total_amount_config":{"consumption_table":[{"threshold":"0","total_amount":"2"},{"threshold":"10","total_amount":"10"}]}}}]}},
+      "reply": {"status":400,"headers":{},"body":{"status":400,"type":"#400-constraint-violation","title":"Unsupported rating rule","detail":"Unsupported rating rule"}}
+    },
+    {
+      "offset_seconds": 10,
+      "request": {"account":"synthetic","method":"GET","target":"/subscriptions/subscription-1/usage?timeframe_start=2026-02-28T00:00:00Z&timeframe_end=2026-03-01T00:00:00Z","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"billable_metric":{"id":"metric-1"},"usage":[{"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","quantity":0}]}]}}
+    },
+    {
+      "offset_seconds": 12,
+      "request": {"account":"synthetic","method":"GET","target":"/invoices/upcoming?subscription_id=subscription-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"subscription":{"id":"subscription-1"},"customer":{"id":"customer-1"},"currency":"USD","line_items":[{"price":{"id":"price-1"},"quantity":0,"subtotal":"0.00"}],"subtotal":"0.00","total":"0.00","amount_due":"0.00","payment_attempts":[]}}
+    }
+  ]
+}

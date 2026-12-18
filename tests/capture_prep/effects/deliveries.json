@@ -1,0 +1,7 @@
+{
+  "source": "synthetic",
+  "deliveries": [
+    {"offset_seconds":30,"status":500,"message":{"id":"@event","type":"customer.edited","customer":{"id":"@customer_id","name":"Synthetic revised"},"properties":{"previous_attributes":{"name":"Synthetic"}}},"applied":true},
+    {"offset_seconds":35,"status":204,"message":{"id":"@event","type":"customer.edited","customer":{"id":"@customer_id","name":"Synthetic revised"},"properties":{"previous_attributes":{"name":"Synthetic"}}},"applied":false}
+  ]
+}

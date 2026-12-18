@@ -1,0 +1,85 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"GET","target":"/customers/customer-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"customer-1","external_customer_id":"synthetic-usage","timezone":"UTC","currency":"USD","balance":"0.00","auto_collection":false,"auto_issuance":false,"automatic_tax_enabled":false,"email_delivery":false,"payment_provider":null,"payment_provider_id":null}}
+    },
+    {
+      "offset_seconds": 2,
+      "request": {"account":"synthetic","method":"GET","target":"/subscriptions/subscription-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"subscription-1","customer":{"id":"customer-1"},"status":"active","pending_subscription_change":null,"fixed_fee_quantity_schedule":[{"price_id":"price-1","quantity":1,"start_date":"2026-03-01T00:00:00Z","end_date":null}]}}
+    },
+    {
+      "offset_seconds": 4,
+      "request": {"account":"synthetic","method":"GET","target":"/invoices/upcoming?subscription_id=subscription-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"subscription":{"id":"subscription-1"},"customer":{"id":"customer-1"},"currency":"USD","line_items":[{"price":{"id":"price-1"},"quantity":1,"subtotal":"31.00"}],"subtotal":"31.00","total":"31.00","amount_due":"31.00","payment_attempts":[]}}
+    },
+    {
+      "offset_seconds": 6,
+      "request": {"account":"synthetic","method":"POST","target":"/subscriptions/subscription-1/update_fixed_fee_quantity","headers":{"idempotency-key":"stage","create-pending-subscription-change":"true"},"body":{"price_id":"price-1","quantity":2}},
+      "reply": {"status":200,"headers":{"idempotency-key":"stage"},"body":{"id":"subscription-1","customer":{"id":"customer-1"},"status":"active","pending_subscription_change":{"id":"change-1"},"fixed_fee_quantity_schedule":[{"price_id":"price-1","quantity":1,"start_date":"2026-03-01T00:00:00Z","end_date":"2026-03-01T00:00:06Z"},{"price_id":"price-1","quantity":2,"start_date":"2026-03-01T00:00:06Z","end_date":null}]}}
+    },
+    {
+      "offset_seconds": 8,
+      "request": {"account":"synthetic","method":"GET","target":"/subscription_changes/change-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"change-1","status":"pending","expiration_time":"2026-03-02T00:00:06Z","applied_at":null,"cancelled_at":null,"subscription":{"id":"subscription-1","customer":{"id":"customer-1"},"status":"active","pending_subscription_change":{"id":"change-1"},"fixed_fee_quantity_schedule":[{"price_id":"price-1","quantity":1,"start_date":"2026-03-01T00:00:00Z","end_date":"2026-03-01T00:00:06Z"},{"price_id":"price-1","quantity":2,"start_date":"2026-03-01T00:00:06Z","end_date":null}]}}}
+    },
+    {
+      "offset_seconds": 10,
+      "request": {"account":"synthetic","method":"POST","target":"/subscriptions/subscription-1/update_fixed_fee_quantity","headers":{"idempotency-key":"compete"},"body":{"price_id":"price-1","quantity":3}},
+      "reply": {"status":400,"headers":{"idempotency-key":"compete"},"body":{"status":400,"type":"#400-request-validation-errors","title":"Invalid request","detail":"Invalid request","validation_errors":["Invalid or missing pending_subscription_change"]}}
+    },
+    {
+      "offset_seconds": 12,
+      "request": {"account":"synthetic","method":"GET","target":"/subscription_changes/change-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"change-1","status":"pending","expiration_time":"2026-03-02T00:00:06Z","applied_at":null,"cancelled_at":null,"subscription":{"id":"subscription-1","customer":{"id":"customer-1"},"status":"active","pending_subscription_change":{"id":"change-1"},"fixed_fee_quantity_schedule":[{"price_id":"price-1","quantity":1,"start_date":"2026-03-01T00:00:00Z","end_date":"2026-03-01T00:00:06Z"},{"price_id":"price-1","quantity":2,"start_date":"2026-03-01T00:00:06Z","end_date":null}]}}}
+    },
+    {
+      "offset_seconds": 14,
+      "request": {"account":"synthetic","method":"GET","target":"/subscriptions/subscription-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"subscription-1","customer":{"id":"customer-1"},"status":"active","pending_subscription_change":{"id":"change-1"},"fixed_fee_quantity_schedule":[{"price_id":"price-1","quantity":1,"start_date":"2026-03-01T00:00:00Z","end_date":null}]}}
+    },
+    {
+      "offset_seconds": 16,
+      "request": {"account":"synthetic","method":"GET","target":"/invoices/upcoming?subscription_id=subscription-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"subscription":{"id":"subscription-1"},"customer":{"id":"customer-1"},"currency":"USD","line_items":[{"price":{"id":"price-1"},"quantity":1,"subtotal":"31.00"}],"subtotal":"31.00","total":"31.00","amount_due":"31.00","payment_attempts":[]}}
+    },
+    {
+      "offset_seconds": 18,
+      "request": {"account":"synthetic","method":"POST","target":"/subscriptions/subscription-1/update_fixed_fee_quantity","headers":{"idempotency-key":"stage","create-pending-subscription-change":"true"},"body":{"price_id":"price-1","quantity":2}},
+      "reply": {"status":200,"headers":{"idempotency-key":"stage","idempotent-replayed":"true"},"body":{"id":"subscription-1","customer":{"id":"customer-1"},"status":"active","pending_subscription_change":{"id":"change-1"},"fixed_fee_quantity_schedule":[{"price_id":"price-1","quantity":1,"start_date":"2026-03-01T00:00:00Z","end_date":"2026-03-01T00:00:06Z"},{"price_id":"price-1","quantity":2,"start_date":"2026-03-01T00:00:06Z","end_date":null}]}}
+    },
+    {
+      "offset_seconds": 20,
+      "request": {"account":"synthetic","method":"GET","target":"/subscription_changes/change-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"change-1","status":"pending","expiration_time":"2026-03-02T00:00:06Z","applied_at":null,"cancelled_at":null,"subscription":{"id":"subscription-1","customer":{"id":"customer-1"},"status":"active","pending_subscription_change":{"id":"change-1"},"fixed_fee_quantity_schedule":[{"price_id":"price-1","quantity":1,"start_date":"2026-03-01T00:00:00Z","end_date":"2026-03-01T00:00:06Z"},{"price_id":"price-1","quantity":2,"start_date":"2026-03-01T00:00:06Z","end_date":null}]}}}
+    },
+    {
+      "offset_seconds": 22,
+      "request": {"account":"synthetic","method":"POST","target":"/subscription_changes/change-1/cancel","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"change-1","status":"cancelled","expiration_time":"2026-03-02T00:00:06Z","applied_at":null,"cancelled_at":"2026-03-01T00:00:22Z","subscription":null}}
+    },
+    {
+      "offset_seconds": 24,
+      "request": {"account":"synthetic","method":"GET","target":"/subscription_changes/change-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"change-1","status":"cancelled","expiration_time":"2026-03-02T00:00:06Z","applied_at":null,"cancelled_at":"2026-03-01T00:00:22Z","subscription":null}}
+    },
+    {
+      "offset_seconds": 26,
+      "request": {"account":"synthetic","method":"GET","target":"/subscriptions/subscription-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"subscription-1","customer":{"id":"customer-1"},"status":"active","pending_subscription_change":null,"fixed_fee_quantity_schedule":[{"price_id":"price-1","quantity":1,"start_date":"2026-03-01T00:00:00Z","end_date":null}]}}
+    },
+    {
+      "offset_seconds": 28,
+      "request": {"account":"synthetic","method":"GET","target":"/invoices/upcoming?subscription_id=subscription-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"subscription":{"id":"subscription-1"},"customer":{"id":"customer-1"},"currency":"USD","line_items":[{"price":{"id":"price-1"},"quantity":1,"subtotal":"31.00"}],"subtotal":"31.00","total":"31.00","amount_due":"31.00","payment_attempts":[]}}
+    }
+  ]
+}

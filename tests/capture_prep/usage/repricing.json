@@ -1,0 +1,64 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"GET","target":"/customers/customer-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"customer-1","external_customer_id":"synthetic-usage","timezone":"UTC","currency":"USD","balance":"0.00","auto_collection":false,"auto_issuance":false,"automatic_tax_enabled":false,"email_delivery":false,"payment_provider":null,"payment_provider_id":null}}
+    },
+    {
+      "offset_seconds": 2,
+      "request": {"account":"synthetic","method":"GET","target":"/subscriptions/subscription-1/usage?timeframe_start=2026-02-28T00:00:00Z&timeframe_end=2026-03-01T00:00:00Z","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"billable_metric":{"id":"metric-1"},"usage":[{"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","quantity":0}]}]}}
+    },
+    {
+      "offset_seconds": 4,
+      "request": {"account":"synthetic","method":"POST","target":"/ingest","headers":{"idempotency-key":"batch-a"},"body":{"events":[{"customer_id":"customer-1","idempotency_key":"row-a","timestamp":"2026-02-28T23:55:00Z","event_name":"calls","properties":{"units":10}}]}},
+      "reply": {"status":200,"headers":{"idempotency-key":"batch-a"},"body":{"validation_failed":[]}}
+    },
+    {
+      "offset_seconds": 6,
+      "request": {"account":"synthetic","method":"GET","target":"/subscriptions/subscription-1/usage?timeframe_start=2026-02-28T00:00:00Z&timeframe_end=2026-03-01T00:00:00Z","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"billable_metric":{"id":"metric-1"},"usage":[{"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","quantity":10}]}]}},
+      "poll": {"retry_offsets":[11,16,21,26,31],"intermediate":[{"status":200,"headers":{},"body":{"data":[{"billable_metric":{"id":"metric-1"},"usage":[{"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","quantity":0}]}]}}]}
+    },
+    {
+      "offset_seconds": 36,
+      "request": {"account":"synthetic","method":"GET","target":"/invoices/upcoming?subscription_id=subscription-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"subscription":{"id":"subscription-1"},"customer":{"id":"customer-1"},"currency":"USD","line_items":[{"price":{"id":"price-1"},"quantity":10,"subtotal":"5.00"}],"subtotal":"5.00","total":"5.00","amount_due":"5.00","payment_attempts":[]}},
+      "poll": {"retry_offsets":[41,46,51,56,61],"intermediate":[{"status":200,"headers":{},"body":{"subscription":{"id":"subscription-1"},"customer":{"id":"customer-1"},"currency":"USD","line_items":[{"price":{"id":"price-1"},"quantity":0,"subtotal":"0.00"}],"subtotal":"0.00","total":"0.00","amount_due":"0.00","payment_attempts":[]}}]}
+    },
+    {
+      "offset_seconds": 66,
+      "request": {"account":"synthetic","method":"POST","target":"/ingest","headers":{"idempotency-key":"batch-b"},"body":{"events":[{"customer_id":"customer-1","idempotency_key":"row-b","timestamp":"2026-02-28T23:56:00Z","event_name":"calls","properties":{"units":1}}]}},
+      "reply": {"status":200,"headers":{"idempotency-key":"batch-b"},"body":{"validation_failed":[]}}
+    },
+    {
+      "offset_seconds": 68,
+      "request": {"account":"synthetic","method":"POST","target":"/ingest","headers":{"idempotency-key":"batch-b"},"body":{"events":[{"customer_id":"customer-1","idempotency_key":"row-b","timestamp":"2026-02-28T23:56:00Z","event_name":"calls","properties":{"units":1}}]}},
+      "reply": {"status":200,"headers":{"idempotency-key":"batch-b","idempotent-replayed":"true"},"body":{"validation_failed":[]}}
+    },
+    {
+      "offset_seconds": 70,
+      "request": {"account":"synthetic","method":"POST","target":"/events/search","headers":{},"body":{"event_ids":["row-a","row-b"],"timeframe_start":"2026-02-28T23:50:00Z","timeframe_end":"2026-03-01T00:00:00Z"}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"id":"row-a","customer_id":"customer-1","timestamp":"2026-02-28T23:55:00Z","event_name":"calls","properties":{"units":10},"deprecated":false},{"id":"row-b","customer_id":"customer-1","timestamp":"2026-02-28T23:56:00Z","event_name":"calls","properties":{"units":1},"deprecated":false}]}}
+    },
+    {
+      "offset_seconds": 72,
+      "request": {"account":"synthetic","method":"GET","target":"/subscriptions/subscription-1/usage?timeframe_start=2026-02-28T00:00:00Z&timeframe_end=2026-03-01T00:00:00Z","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"billable_metric":{"id":"metric-1"},"usage":[{"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","quantity":11}]}]}},
+      "poll": {"retry_offsets":[77,82,87,92,97],"intermediate":[{"status":200,"headers":{},"body":{"data":[{"billable_metric":{"id":"metric-1"},"usage":[{"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","quantity":10}]}]}}]}
+    },
+    {
+      "offset_seconds": 102,
+      "request": {"account":"synthetic","method":"GET","target":"/invoices/upcoming?subscription_id=subscription-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"subscription":{"id":"subscription-1"},"customer":{"id":"customer-1"},"currency":"USD","line_items":[{"price":{"id":"price-1"},"quantity":11,"subtotal":"5.10"}],"subtotal":"5.10","total":"5.10","amount_due":"5.10","payment_attempts":[]}},
+      "poll": {"retry_offsets":[107,112,117,122,127],"intermediate":[{"status":200,"headers":{},"body":{"subscription":{"id":"subscription-1"},"customer":{"id":"customer-1"},"currency":"USD","line_items":[{"price":{"id":"price-1"},"quantity":10,"subtotal":"5.00"}],"subtotal":"5.00","total":"5.00","amount_due":"5.00","payment_attempts":[]}}]}
+    }
+  ]
+}

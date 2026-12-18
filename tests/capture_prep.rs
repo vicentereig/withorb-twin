@@ -1,4 +1,8 @@
 //! Offline preparation only. No account discovery, recording or remote transport.
+#[path = "capture_prep/balance_observation.rs"]
+mod balance_observation;
+#[path = "capture_prep/balance_replay.rs"]
+mod balance_replay;
 #[allow(dead_code)]
 mod common;
 #[allow(dead_code)]
@@ -9,7 +13,7 @@ mod sanitize;
 #[path = "vcr/strict.rs"]
 mod strict;
 
-use common::{Options, Reply};
+use common::Reply;
 use sanitize::Projection;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -20,6 +24,76 @@ fn manifest() -> Value {
 
 fn cassette() -> Value {
     serde_json::from_str(include_str!("capture_prep/balance.json")).unwrap()
+}
+
+#[test]
+fn synthetic_tapes_and_delivery_log_exclude_sensitive_fields_and_canaries() {
+    // Scan decoded strings too, so JSON escaping cannot hide a canary.
+    // Only the effect tapes use @ aliases, either alone or in a request target.
+    fn check(value: &Value, effects: bool, target: bool) {
+        match value {
+            Value::Object(fields) => {
+                for (key, child) in fields {
+                    sanitize::scan(key).unwrap();
+                    assert!(!matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "secret"
+                            | "signature"
+                            | "cookie"
+                            | "authorization"
+                            | "email"
+                            | "hosted_url"
+                            | "token"
+                            | "api_key"
+                            | "password"
+                    ));
+                    check(child, effects, key == "target");
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| check(item, effects, false)),
+            Value::String(s) if effects && (target || s.starts_with('@')) => {
+                if target {
+                    // The exact target is also checked against the manifest by strict playback.
+                    assert!(s.starts_with('/'));
+                    sanitize::scan(&s.replace("/@", "/").replace("=@", "=")).unwrap();
+                } else {
+                    assert!(s[1..].bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+                    sanitize::scan(&s[1..]).unwrap();
+                }
+            }
+            Value::String(s) => sanitize::scan(s).unwrap(),
+            _ => {}
+        }
+    }
+    for (effects, raw) in [
+        (false, include_str!("capture_prep/balance.json")),
+        (false, include_str!("capture_prep/usage/repricing.json")),
+        (
+            false,
+            include_str!("capture_prep/usage/staged-conflict.json"),
+        ),
+        (
+            false,
+            include_str!("capture_prep/usage/threshold-equality.json"),
+        ),
+        (
+            true,
+            include_str!("capture_prep/effects/issued-backfill.json"),
+        ),
+        (
+            true,
+            include_str!("capture_prep/effects/business-callback.json"),
+        ),
+        (
+            true,
+            include_str!("capture_prep/effects/payer-provider.json"),
+        ),
+        (true, include_str!("capture_prep/effects/deliveries.json")),
+    ] {
+        let value: Value = serde_json::from_str(raw).unwrap();
+        assert!(value["source"] == "synthetic");
+        check(&value, effects, false);
+    }
 }
 
 #[test]
@@ -134,17 +208,32 @@ fn plans_use_pinned_public_operations_and_only_expected_schema_rejections() {
     assert_eq!(invalid, ["/demote/is_default", "/invalid_edit"]);
 }
 
-#[test]
-fn balance_readback_conflict_and_replay() {
+const SCENARIO: &str = "balance-retry";
+const STEPS: [&str; 11] = [
+    "customer",
+    "history",
+    "increment",
+    "customer",
+    "history",
+    "conflict",
+    "customer",
+    "history",
+    "increment",
+    "customer",
+    "history",
+];
+
+fn requests() -> Vec<(i64, Value)> {
     let plan = manifest();
     let case = &plan["cases"][0];
-    let scenario = case["area"].as_str().unwrap();
-    let steps = case["steps"].as_array().unwrap();
-    let requests = steps
+    assert_eq!(case["area"], SCENARIO);
+    assert_eq!(case["owner"], "ORB-47");
+    assert_eq!(case["steps"], json!(STEPS));
+    STEPS
         .iter()
         .enumerate()
         .map(|(index, name)| {
-            let mut req = plan["requests"][name.as_str().unwrap()].clone();
+            let mut req = plan["requests"][*name].clone();
             req["account"] = plan["account"].clone();
             req["target"] = json!(
                 req["target"]
@@ -157,69 +246,15 @@ fn balance_readback_conflict_and_replay() {
             }
             (index as i64 * 2, req)
         })
-        .collect::<Vec<_>>();
-    let saved = strict::playback(scenario, &cassette(), &requests).unwrap();
-    let client = control::Client::start(
-        None,
-        json!({"run":"capture-prep","account":"synthetic","mode":"test"}),
-    );
-    // Local-only provisioning outside the probe. Hosted plans require a
-    // prearranged payer verified by ID before any mutation.
-    let setup = client.twin.call(
-        "/customers",
-        Options {
-            method: "POST",
-            body: Some(
-                json!({"name":"Synthetic","email":"payer@example.invalid","currency":"USD",
-            "auto_collection":false,"auto_issuance":false,"email_delivery":false}),
-            ),
-            ..Default::default()
-        },
-    );
-    assert_eq!(setup.status, 201);
-    let id = setup.body["id"].as_str().unwrap();
-    let mut projection = Projection::default();
-    assert_eq!(projection.alias("customer", id).unwrap(), "customer-1");
-    let key = "synthetic-capture-retry";
-    assert_eq!(projection.alias("key", key).unwrap(), "key-1");
-    for (index, (offset, req)) in requests.iter().enumerate() {
-        let at = strict::ANCHOR
-            .parse::<orb_twin::runtime::Instant>()
-            .unwrap()
-            + chrono::TimeDelta::seconds(*offset);
-        let at = at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        client.ok(json!({"op":"advance","to":at}));
-        let target = req["target"].as_str().unwrap().replace("customer-1", id);
-        let headers = req["headers"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(name, value)| {
-                assert_eq!(name, "idempotency-key");
-                assert_eq!(value, "key-1");
-                (name.as_str(), key)
-            })
-            .collect::<Vec<_>>();
-        let reply = client.twin.call(
-            &target,
-            Options {
-                method: req["method"].as_str().unwrap(),
-                headers: &headers,
-                body: req.get("body").cloned(),
-                ..Default::default()
-            },
-        );
-        let actual = projection
-            .reply(steps[index].as_str().unwrap(), &reply)
-            .unwrap_or_else(|e| {
-                panic!(
-                    "{scenario} step {} at {at}, status {}: {e}",
-                    index + 1,
-                    reply.status
-                )
-            });
-        strict::compare(scenario, index + 1, &at, &saved[index], &actual).unwrap();
-    }
+        .collect()
+}
+
+#[test]
+fn balance_readback_conflict_and_replay() {
+    let requests = requests();
+    let saved = strict::playback(SCENARIO, &cassette(), &requests).unwrap();
+    // Documented status, retry and single financial effect. Exact formatting,
+    // timestamp and conflict echo/text in the synthetic cassette are twin-only.
     assert_eq!(saved[0]["body"]["balance"], "0.00");
     assert_eq!(saved[1]["body"]["data"], json!([]));
     assert_eq!(saved[2]["body"]["amount"], "3.00");
@@ -230,6 +265,9 @@ fn balance_readback_conflict_and_replay() {
         assert_eq!(saved[index]["body"]["balance"], "3.00");
         assert_eq!(saved[index + 1]["body"]["data"], json!([saved[2]["body"]]));
     }
+
+    let observation = balance_observation::synthetic(&requests).unwrap();
+    balance_replay::isolated_runs(&requests, &observation);
 }
 
 #[test]
@@ -320,13 +358,10 @@ fn hostile_values_are_rejected_without_logging_and_financial_drift_is_located() 
     reply.status = 409;
     reply.body = tape["interactions"][5]["reply"]["body"].clone();
     reply.body["detail"] = json!("canary@example.invalid");
-    assert!(
-        !projection
-            .reply("conflict", &reply)
-            .unwrap_err()
-            .to_string()
-            .contains("canary")
-    );
+    let safe = projection.reply("conflict", &reply).unwrap();
+    assert_eq!(safe["body"]["detail"], "[withheld]");
+    assert_eq!(safe["body"]["title"], "Request key already in use");
+    sanitize::scan(&safe.to_string()).unwrap();
     reply.body = tape["interactions"][5]["reply"]["body"].clone();
     reply
         .headers

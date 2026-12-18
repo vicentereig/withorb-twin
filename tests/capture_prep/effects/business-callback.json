@@ -1,0 +1,20 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {"offset_seconds":0,"request":{"method":"GET","target":"/customers/@customer_id","account":"synthetic","headers":{}},"reply":{"status":200,"headers":{},"body":{"id":"@customer_id","external_customer_id":"@namespace","currency":"USD","auto_collection":false,"email_delivery":false,"auto_issuance":false,"automatic_tax_enabled":false,"timezone":"UTC","name":"Synthetic","payment_provider_id":null,"default_payment_method":null}}},
+    {"offset_seconds":0,"request":{"method":"POST","target":"/webhook_endpoints","headers":{"idempotency-key":"register"},"body":{"url":"@receiver","enabled_event_types":["customer.edited"],"payload_style":"standard"},"account":"synthetic"},"reply":{"status":201,"headers":{"idempotency-key":"register"},"body":{"id":"@webhook_endpoint_id","enabled_event_types":["customer.edited"],"payload_style":"standard","enabled":true,"url":"@receiver"}}},
+    {"offset_seconds":0,"request":{"method":"POST","target":"/webhook_endpoints","headers":{"idempotency-key":"register"},"body":{"url":"@receiver","enabled_event_types":["customer.edited"],"payload_style":"standard"},"account":"synthetic"},"reply":{"status":201,"headers":{"idempotency-key":"register","idempotent-replayed":"true"},"body":{"id":"@webhook_endpoint_id","enabled_event_types":["customer.edited"],"payload_style":"standard","enabled":true,"url":"@receiver"}}},
+    {"offset_seconds":0,"request":{"method":"GET","target":"/webhook_endpoints/@webhook_endpoint_id","account":"synthetic","headers":{}},"reply":{"status":200,"headers":{},"body":{"id":"@webhook_endpoint_id","enabled_event_types":["customer.edited"],"payload_style":"standard","enabled":true,"url":"@receiver"}}},
+    {"offset_seconds":0,"request":{"method":"PUT","target":"/customers/@customer_id","body":{"timezone":"Europe/Madrid"},"account":"synthetic","headers":{}},"reply":{"status":400,"headers":{},"body":{"status":400,"type":"#400-request-validation-errors","title":"Invalid request","detail":"Invalid request","validation_errors":["Invalid or missing body"]}}},
+    {"offset_seconds":30,"request":{"method":"GET","target":"/customers/@customer_id","account":"synthetic","headers":{}},"reply":{"status":200,"headers":{},"body":{"id":"@customer_id","external_customer_id":"@namespace","currency":"USD","auto_collection":false,"email_delivery":false,"auto_issuance":false,"automatic_tax_enabled":false,"timezone":"UTC","name":"Synthetic","payment_provider_id":null,"default_payment_method":null}}},
+    {"offset_seconds":30,"request":{"method":"PUT","target":"/customers/@customer_id","body":{"name":"Synthetic revised"},"account":"synthetic","headers":{}},"reply":{"status":200,"headers":{},"body":{"id":"@customer_id","external_customer_id":"@namespace","currency":"USD","auto_collection":false,"email_delivery":false,"auto_issuance":false,"automatic_tax_enabled":false,"timezone":"UTC","name":"Synthetic revised","payment_provider_id":null,"default_payment_method":null}}},
+    {"offset_seconds":35,"request":{"method":"GET","target":"/customers/@customer_id","account":"synthetic","headers":{}},"reply":{"status":200,"headers":{},"body":{"id":"@customer_id","external_customer_id":"@namespace","currency":"USD","auto_collection":false,"email_delivery":false,"auto_issuance":false,"automatic_tax_enabled":false,"timezone":"UTC","name":"Synthetic revised","payment_provider_id":null,"default_payment_method":null}}},
+    {"offset_seconds":35,"request":{"method":"GET","target":"/webhook_endpoints/@webhook_endpoint_id","account":"synthetic","headers":{}},"reply":{"status":200,"headers":{},"body":{"id":"@webhook_endpoint_id","enabled_event_types":["customer.edited"],"payload_style":"standard","enabled":true,"url":"@receiver"}}},
+    {"offset_seconds":35,"request":{"method":"DELETE","target":"/webhook_endpoints/@webhook_endpoint_id","account":"synthetic","headers":{}},"reply":{"status":204,"headers":{},"body":null}}
+  ]
+}
