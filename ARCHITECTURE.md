@@ -20,7 +20,9 @@ flowchart TD
     View --> Reads["Usage, costs and alerts"]
     View --> Charges["Match subscription, evaluate metric and rate usage"]
     Terms["Customers, terms and prices"] --> Charges
-    Charges --> Draft["Apply credits and update drafts"]
+    Charges --> Ledger["Apply prepaid credits"]
+    Ledger -->|Balance crosses below threshold| Alert["Queue low-balance webhook"]
+    Ledger --> Draft["Convert uncovered charges and update drafts"]
     Draft --> Issue["Issue invoice and apply available balance"]
     Issue --> Delivery["Deliver signed webhook to subscribed endpoint"]
 ```
@@ -94,4 +96,29 @@ Run the test from the repository root with the [local prerequisites](DEVELOPMENT
 
 ```sh
 cargo test --frozen --test release scenarios::parallel_restore_and_restart -- --exact
+```
+
+## Bill in credits and invoice the overage in USD
+
+The [credit billing test](tests/release/scenarios.rs#L563) starts with 100 prepaid credits. Each call costs **2 credits**. The customer pays **$0.25 per credit** for usage beyond that balance. The twin sends a low-balance webhook before the customer runs out.
+
+The plan sets the invoice currency to `USD`. Its usage price sets `currency` to `credits`, `unit_config.unit_amount` to `"2"` and `conversion_rate` to `0.25`. The metric sums `units` on `calls` events. The [ledger](src/ledger/drawdown.rs) applies prepaid credits before the [invoice code](src/invoices/lines.rs) converts the uncovered amount to USD.
+
+| Upload | New charge | Credits left | Result |
+| --- | ---: | ---: | --- |
+| 40 calls | 80 credits | 20 | The balance equals the threshold. No webhook fires. |
+| 5 more calls | 10 credits | 10 | The balance crosses below 20. One signed webhook fires. |
+| Retry the 5 calls with the same event key | 0 credits | 10 | No second debit or alert. |
+| 15 more calls | 30 credits | 0 | The last 10 prepaid credits cover part of the charge. The remaining 20 cost $5.00. |
+
+At issuance, the invoice shows 60 calls, a line subtotal of 120 credits and 100 credits applied. The amount due is **(120 − 100) × $0.25 = $5.00**.
+
+### When the webhook fires
+
+The test creates a `credit_balance_dropped` alert for the customer in `credits` with a threshold of 20. It registers a webhook endpoint for `customer.credit_balance_dropped`. The [alert evaluator](src/alerts/evaluate.rs) checks whether the previous balance was at least 20 and the new balance is below 20. Further consumption below 20 stays quiet.
+
+The test drains scheduled work after the crossing and verifies the signature, customer, alert ID, pricing unit and threshold before advancing to invoice issuance. The payload’s `balance_threshold` is `"20"`. To see the remaining 10 credits, the test reads `GET /v1/customers/{customer_id}/credits/balance?currency=credits`.
+
+```sh
+cargo test --frozen --test release scenarios::usage_credits_alert_and_usd_overage -- --exact
 ```

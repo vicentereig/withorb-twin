@@ -561,6 +561,64 @@ fn grant(s: &Run, c: &str, currency: &str, amount: u64) {
 }
 
 #[test]
+fn usage_credits_alert_and_usd_overage() {
+    const DROP: &str = "customer.credit_balance_dropped";
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Run::configured(&dir.path().join("credits.db"), "credits", START, json!({}));
+    let customer = s.customer("credits");
+    grant(&s, &customer, "credits", 100);
+    let balance = format!("{customer}/credits/balance?currency=credits");
+    let mut price = s.price("calls");
+    price["currency"] = json!("credits");
+    price["unit_config"]["unit_amount"] = json!("2");
+    price["conversion_rate"] = json!(0.25);
+    let sub = s.subscribe(json!([{"price":price}]), true);
+    let alert = s.post(
+        &format!("/alerts/external_customer_id/{ALIAS}"),
+        json!({"type":"credit_balance_dropped","currency":"credits","thresholds":[{"value":20}]}),
+    );
+    let secret = s.register(DROP);
+    let recorder = Recorder::attach(&s.c, URL, [204]);
+    s.advance("2026-03-01T00:00:01Z");
+
+    // Reaching the threshold is quiet. Crossing it triggers one webhook.
+    s.report(json!([event("first", 40)]));
+    s.drain();
+    assert_eq!(s.get(&balance)["balance"], 20);
+    recorder.empty();
+    s.report(json!([event("cross", 5)]));
+    s.drain();
+    assert_eq!(s.get(&balance)["balance"], 10);
+    let payload = recorder.next().checked(&secret);
+    assert_eq!(payload["type"], DROP);
+    assert_eq!(payload["customer"]["external_customer_id"], ALIAS);
+    let properties = &payload["properties"];
+    assert_eq!(properties["alert_configuration"]["id"], alert["id"]);
+    assert_eq!(properties["pricing_unit"]["id"], "credits");
+    assert_eq!(properties["balance_threshold"], "20");
+
+    // Retry the crossing event, then consume the last 10 credits and owe 20.
+    s.report(json!([event("cross", 5)]));
+    s.drain();
+    assert_eq!(s.get(&balance)["balance"], 10);
+    recorder.empty();
+    s.report(json!([event("overage", 15)]));
+    s.advance(READY);
+    assert_eq!(s.get(&balance)["balance"], 0);
+    assert_eq!(s.usage(&sub), 60);
+    let invoice = s.invoice();
+    assert_eq!(invoice["currency"], "USD");
+    assert_eq!(invoice["status"], "issued");
+    let line = &invoice["line_items"][0];
+    assert_eq!(line["quantity"], 60);
+    assert_eq!(line["adjusted_subtotal"], "120.00");
+    assert_eq!(line["credits_applied"], "100.00");
+    assert_eq!(line["amount"], "5.00");
+    assert_eq!(invoice["amount_due"], "5.00");
+    recorder.empty();
+}
+
+#[test]
 fn t6_open_and_issued_backfill_history() {
     for issued in [false, true] {
         repeat(
