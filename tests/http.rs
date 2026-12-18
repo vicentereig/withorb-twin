@@ -5,6 +5,10 @@ mod common;
 #[allow(dead_code)]
 #[path = "common/control.rs"]
 mod control;
+#[path = "http/public.rs"]
+mod public;
+#[path = "vcr/strict.rs"]
+mod strict;
 
 use anyhow::Result;
 use common::{KEY, Options, Reply, request};
@@ -197,6 +201,17 @@ impl Server {
     fn get(&self, path: &str) -> Reply {
         self.call(path, Options::default())
     }
+    fn observed_customers(&self) -> Value {
+        let reply = self.call(
+            "/customers",
+            Options {
+                key: Some("twin-reader"),
+                ..Default::default()
+            },
+        );
+        assert_eq!(reply.status, 200);
+        reply.body["data"].clone()
+    }
     fn post(&self, key: &str, body: Value) -> Reply {
         self.call(
             "/customers",
@@ -214,7 +229,7 @@ impl Server {
 }
 
 fn customer() -> Value {
-    json!({"email":"synthetic@example.invalid","name":"Synthetic"})
+    json!({"email":"a@example.invalid","name":"A"})
 }
 fn problem(reply: &Reply, status: u16, suffix: &str) {
     assert_eq!(reply.status, status, "{reply:?}");
@@ -231,6 +246,8 @@ fn problem(reply: &Reply, status: u16, suffix: &str) {
         assert!(reply.body[field].is_string());
     }
     if suffix == "request-validation-errors" {
+        assert!(reply.body["validation_errors"].is_array());
+        // The item schema is unconstrained. Strings are a twin convention.
         assert!(reply.body["validation_errors"][0].is_string());
     }
 }
@@ -342,16 +359,24 @@ fn hold(server: &Server, key: &str, len: usize) -> BufReader<TcpStream> {
 fn in_flight_conflict_then_atomic_replay_expires_from_completion() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("shared.sqlite");
-    let start = || Server::new(Some(&db), "synthetic", "test", json!({}));
+    let start = || {
+        Server::new(
+            Some(&db),
+            "synthetic",
+            "test",
+            json!({"keys":[KEY,"twin-reader"]}),
+        )
+    };
     let server = start();
     let peer = start();
     let key = "z".repeat(64);
-    let raw = r#"{ "name": "Synthetic", "email": "synthetic@example.invalid" }"#;
+    let raw = r#"{ "name": "A", "email": "a@example.invalid" }"#;
     let mut upload = hold(&server, &key, raw.len());
     for s in [&server, &peer] {
         let conflict = s.post(&key, customer());
         problem(&conflict, 409, "resource-conflict");
         assert!(!conflict.headers.contains_key("idempotent-replayed"));
+        assert_eq!(s.observed_customers(), json!([]));
         assert_eq!(s.inspect()["outbox"], json!([]));
     }
     peer.advance("2026-03-01T01:00:00Z");
@@ -363,6 +388,11 @@ fn in_flight_conflict_then_atomic_replay_expires_from_completion() {
     assert!(headers.contains(&format!("idempotency-key: {key}")));
     assert!(!headers.contains("idempotent-replayed"));
     let original: Value = serde_json::from_str(body).unwrap();
+    drop(upload);
+    drop(server);
+    drop(peer);
+    let server = start();
+    let peer = start();
     for at in ["2026-03-03T00:00:00Z", "2026-03-03T00:59:59.999999999Z"] {
         server.advance(at);
         let replay = peer.post(&key, customer());
@@ -379,7 +409,7 @@ fn in_flight_conflict_then_atomic_replay_expires_from_completion() {
         problem(&server.post(&key, changed), 409, "resource-conflict");
         assert_eq!(server.inspect()["outbox"].as_array().unwrap().len(), 1);
         assert_eq!(server.inspect()["replay_count"], 1);
-        assert_eq!(server.get("/customers").body["data"], json!([original]));
+        assert_eq!(server.observed_customers(), json!([original]));
     }
     peer.advance("2026-03-03T01:00:00Z");
     let new = server.post(&key, customer());
@@ -387,6 +417,7 @@ fn in_flight_conflict_then_atomic_replay_expires_from_completion() {
     assert_ne!(new.body["id"], original["id"]);
     assert!(!new.headers.contains_key("idempotent-replayed"));
     assert_eq!(peer.inspect()["outbox"].as_array().unwrap().len(), 2);
+    assert_eq!(peer.observed_customers(), json!([new.body, original]));
 }
 
 #[test]
@@ -589,27 +620,38 @@ fn dry_run_rolls_back_ids_outbox_and_rows_and_put_ignores_keys() {
 
 #[test]
 fn validation_failed_response_and_handler_errors_leave_no_effects() {
-    let s = Server::start();
+    let s = Server::new(
+        None,
+        "synthetic",
+        "test",
+        json!({"keys":[KEY,"twin-reader"]}),
+    );
     let empty = s.inspect();
+    let key = "x".repeat(64);
     for invalid in [
         Value::Null,
         json!({}),
+        json!({"name":"A"}),
         json!({"email":"no","name":"x"}),
         json!({"email":"x@example.invalid","name":"y","id":"bad"}),
     ] {
-        problem(&s.post("try", invalid), 400, "request-validation-errors");
+        problem(&s.post(&key, invalid), 400, "request-validation-errors");
+        assert_eq!(s.observed_customers(), json!([]));
+        assert_eq!(s.inspect(), empty);
     }
     problem(
         &s.post(&"x".repeat(65), customer()),
         400,
         "request-validation-errors",
     );
+    assert_eq!(s.observed_customers(), json!([]));
+    assert_eq!(s.inspect(), empty);
     for (outcome, status) in [("error", 500), ("malformed", 500), ("conflict", 409)] {
         let failed = s.call(
             "/customers",
             Options {
                 method: "POST",
-                headers: &[("Idempotency-Key", "try"), ("x-fixture-outcome", outcome)],
+                headers: &[("Idempotency-Key", &key), ("x-fixture-outcome", outcome)],
                 body: Some(customer()),
                 ..Options::default()
             },
@@ -620,10 +662,20 @@ fn validation_failed_response_and_handler_errors_leave_no_effects() {
         } else {
             problem(&failed, 409, "resource-conflict");
         }
+        assert!(!failed.headers.contains_key("idempotent-replayed"));
+        assert_eq!(s.observed_customers(), json!([]));
         assert_eq!(s.inspect(), empty);
     }
-    assert_eq!(s.post("try", customer()).status, 201);
+    let created = s.post(&key, customer());
+    assert_eq!(created.status, 201);
+    assert!(!created.headers.contains_key("idempotent-replayed"));
+    let replay = s.post(&key, customer());
+    assert_eq!(replay.status, 201);
+    assert_eq!(replay.headers["idempotent-replayed"], "true");
+    assert_eq!(replay.body, created.body);
+    assert_eq!(s.observed_customers(), json!([created.body]));
     assert_eq!(s.inspect()["replay_count"], 1);
+    assert_eq!(s.inspect()["outbox"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -746,7 +798,12 @@ fn injected_http_failures_and_unsupported_dry_run_do_not_conflate_event_and_requ
 
 #[test]
 fn revoking_during_upload_prevents_commit() {
-    let server = Server::start();
+    let server = Server::new(
+        None,
+        "synthetic",
+        "test",
+        json!({"keys":[KEY,"twin-reader"]}),
+    );
     let bytes = serde_json::to_vec(&customer()).unwrap();
     let mut upload = hold(&server, "revoked", bytes.len());
     server.control(json!({"op":"revoke","key":KEY}));
@@ -754,6 +811,7 @@ fn revoking_during_upload_prevents_commit() {
     let mut response = String::new();
     upload.read_to_string(&mut response).unwrap();
     assert!(response.starts_with("HTTP/1.1 401"), "{response}");
+    assert_eq!(server.observed_customers(), json!([]));
     assert_eq!(server.inspect()["outbox"], json!([]));
     assert_eq!(server.inspect()["replay_count"], 0);
 }

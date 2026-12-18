@@ -1,0 +1,241 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers",
+        "headers": {},
+        "body": {
+          "name": "Synthetic",
+          "email": "a@example.invalid",
+          "currency": "USD",
+          "external_customer_id": "shared"
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {},
+        "body": {
+          "accounting_sync_configuration": null,
+          "additional_emails": [],
+          "auto_collection": false,
+          "auto_issuance": null,
+          "automatic_tax_enabled": false,
+          "balance": "0.00",
+          "billing_address": null,
+          "billing_entity_id": null,
+          "created_at": "2026-03-01T00:00:00Z",
+          "currency": "USD",
+          "default_payment_method": null,
+          "email": "a@example.invalid",
+          "email_delivery": false,
+          "exempt_from_automated_tax": null,
+          "external_customer_id": "shared",
+          "hierarchy": {
+            "children": [],
+            "parent": null
+          },
+          "id": "{{customer}}",
+          "metadata": {},
+          "name": "Synthetic",
+          "payment_configuration": null,
+          "payment_provider": null,
+          "payment_provider_id": null,
+          "portal_url": "https://portal.invalid/1e5a6c4c89b46614331e2f86b66efb538cccd6f81ea54f1068f9a1473eff5e08",
+          "reporting_configuration": null,
+          "shipping_address": null,
+          "tax_id": null,
+          "tax_ids": [],
+          "timezone": "UTC"
+        }
+      },
+      "bind": {
+        "/body/id": "{{customer}}"
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers/{{customer}}/balance_transactions",
+        "headers": {
+          "idempotency-key": "cash"
+        },
+        "body": {
+          "type": "increment",
+          "amount": "12.00"
+        }
+      },
+      "reply": {
+        "status": 200,
+        "headers": {
+          "idempotency-key": "cash"
+        },
+        "body": {
+          "action": "manual_adjustment",
+          "amount": "12.00",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_note": null,
+          "description": null,
+          "ending_balance": "12.00",
+          "id": "{{transaction}}",
+          "invoice": null,
+          "starting_balance": "0.00",
+          "type": "increment"
+        }
+      },
+      "bind": {
+        "/body/id": "{{transaction}}"
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers/{{customer}}/balance_transactions",
+        "headers": {
+          "idempotency-key": "cash"
+        },
+        "body": {
+          "type": "increment",
+          "amount": "12.00"
+        }
+      },
+      "reply": {
+        "status": 200,
+        "headers": {
+          "idempotency-key": "cash",
+          "idempotent-replayed": "true"
+        },
+        "body": {
+          "action": "manual_adjustment",
+          "amount": "12.00",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_note": null,
+          "description": null,
+          "ending_balance": "12.00",
+          "id": "{{transaction}}",
+          "invoice": null,
+          "starting_balance": "0.00",
+          "type": "increment"
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers/{{customer}}/balance_transactions",
+        "headers": {
+          "idempotency-key": "cash"
+        },
+        "body": {
+          "type": "increment",
+          "amount": "13.00"
+        }
+      },
+      "reply": {
+        "status": 409,
+        "headers": {
+          "idempotency-key": "cash"
+        },
+        "body": {
+          "detail": "Request key already in use",
+          "status": 409,
+          "title": "Request key already in use",
+          "type": "https://docs.withorb.com/reference/error-responses#409-resource-conflict"
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "accounting_sync_configuration": null,
+          "additional_emails": [],
+          "auto_collection": false,
+          "auto_issuance": null,
+          "automatic_tax_enabled": false,
+          "balance": "12.00",
+          "billing_address": null,
+          "billing_entity_id": null,
+          "created_at": "2026-03-01T00:00:00Z",
+          "currency": "USD",
+          "default_payment_method": null,
+          "email": "a@example.invalid",
+          "email_delivery": false,
+          "exempt_from_automated_tax": null,
+          "external_customer_id": "shared",
+          "hierarchy": {
+            "children": [],
+            "parent": null
+          },
+          "id": "{{customer}}",
+          "metadata": {},
+          "name": "Synthetic",
+          "payment_configuration": null,
+          "payment_provider": null,
+          "payment_provider_id": null,
+          "portal_url": "https://portal.invalid/1e5a6c4c89b46614331e2f86b66efb538cccd6f81ea54f1068f9a1473eff5e08",
+          "reporting_configuration": null,
+          "shipping_address": null,
+          "tax_id": null,
+          "tax_ids": [],
+          "timezone": "UTC"
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}/balance_transactions",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "data": [
+            {
+              "action": "manual_adjustment",
+              "amount": "12.00",
+              "created_at": "2026-03-01T00:00:00Z",
+              "credit_note": null,
+              "description": null,
+              "ending_balance": "12.00",
+              "id": "{{transaction}}",
+              "invoice": null,
+              "starting_balance": "0.00",
+              "type": "increment"
+            }
+          ],
+          "pagination_metadata": {
+            "has_more": false,
+            "next_cursor": null
+          }
+        }
+      }
+    }
+  ]
+}

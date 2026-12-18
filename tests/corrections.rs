@@ -5,8 +5,12 @@ mod common;
 #[allow(dead_code)]
 #[path = "common/control.rs"]
 mod control;
+#[path = "parity/38/public.rs"]
+mod public;
 #[path = "webhooks/receiver.rs"]
 mod receiver;
+#[path = "vcr/strict.rs"]
+mod strict;
 
 use common::{Options, Reply};
 use control::Client;
@@ -18,6 +22,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const NOW: &str = "2026-03-01T00:00:00Z";
+const START: &str = "2026-02-28T00:00:00Z";
 const AT: &str = "2026-02-28T23:30:00Z";
 const AFTER_GRACE: &str = "2026-03-01T12:00:00Z";
 const BACKFILLS: &str = "/events/backfills";
@@ -232,8 +237,12 @@ fn amendment_history_identity_retries_and_deprecation() {
     s.ingest(json!([original]));
     assert_eq!(s.read(), (1, 4));
     let put = |body, status| s.send("PUT", "/events/x", body, status);
-    put(amendment(7), 400);
-    s.period();
+    public::constraint_error(
+        &put(amendment(7), 400),
+        "Expected one eligible subscription period",
+    );
+    let sub = s.meter(START);
+    s.usage(&sub, 4);
     let mut seven = amendment(7);
     seven
         .as_object_mut()
@@ -245,13 +254,29 @@ fn amendment_history_identity_retries_and_deprecation() {
     assert!(!r.headers.contains_key("orb-dry-run"));
     assert_eq!(r.body, json!({"amended":"x"}));
     assert_eq!(s.read(), (2, 7));
-    put(amendment(2), 200);
-    put(amendment(2), 200);
+    s.usage(&sub, 7);
+    // Discard the first response. Establish commit by reading usage before retry.
+    drop(s.c.twin.call(
+        "/events/x",
+        Options {
+            method: "PUT",
+            body: Some(amendment(2)),
+            ..Default::default()
+        },
+    ));
+    s.usage(&sub, 2);
+    assert_eq!(put(amendment(2), 200), json!({"amended":"x"}));
+    s.usage(&sub, 2);
+    assert_eq!(
+        s.post("/events/search", json!({"event_ids":["x"]})),
+        json!({"data":[]})
+    );
     assert_eq!(s.lookup(json!(["x"])), json!([]));
     s.customer("b");
     for (field, v) in [
         ("timestamp", json!(NOW)),
         ("external_customer_id", json!("b")),
+        ("external_customer_id", json!("missing")),
         ("idempotency_key", json!("x")),
         ("customer_id", json!(s.owner)),
         ("properties", json!({"nested":{}})),
@@ -259,22 +284,42 @@ fn amendment_history_identity_retries_and_deprecation() {
     ] {
         let mut body = amendment(8);
         body[field] = v;
-        put(body, 400);
+        let error = put(body, 400);
+        match field {
+            "idempotency_key" => public::validation_error(&error, "body"),
+            "properties" => public::validation_error(&error, "event"),
+            _ => public::constraint_error(&error, "Event customer and timestamp cannot change"),
+        }
+        s.usage(&sub, 2);
     }
     assert_eq!(s.read(), (3, 2));
-    for _ in 0..2 {
-        assert_eq!(
-            s.send("PUT", "/events/x/deprecate", Value::Null, 200),
-            json!({"deprecated":"x"})
-        );
+    let bad = s.send(
+        "PUT",
+        "/events/x/deprecate",
+        json!({"idempotency_key":"x"}),
+        400,
+    );
+    public::validation_error(&bad, "body");
+    s.usage(&sub, 2);
+    for headers in [&[("Dry-Run", "true")][..], &[]] {
+        let r = s.call("PUT", "/events/x/deprecate", Value::Null, headers, 200);
+        assert!(!r.headers.contains_key("orb-dry-run"));
+        assert_eq!(r.body, json!({"deprecated":"x"}));
+        s.usage(&sub, 0);
     }
-    put(amendment(10), 400);
-    s.send(
+    public::constraint_error(&put(amendment(10), 400), "Event is deprecated");
+    s.usage(&sub, 0);
+    let rejected = s.send(
         "POST",
         "/ingest",
         json!({"events":[original,event("sibling","a",8)]}),
         400,
     );
+    assert_eq!(
+        rejected["validation_failed"],
+        json!([{"idempotency_key":"x","validation_errors":["Event ID has been deprecated"]}])
+    );
+    s.usage(&sub, 0);
     assert_eq!(s.read(), (4, 0));
     assert_eq!(s.volume(), 1);
     s.db.read(|state| {
@@ -291,7 +336,9 @@ fn amendment_history_identity_retries_and_deprecation() {
 #[test]
 fn manual_replace_restart_revert_and_frozen_issued_evidence() {
     let s = Test::new();
+    let sub = s.meter(START);
     s.ingest(json!([event("one", "a", 8)]));
+    s.usage(&sub, 8);
     s.advance(AFTER_GRACE);
     let invoice = s.issued();
     let url = "https://synthetic.example.invalid/backfills";
@@ -302,30 +349,55 @@ fn manual_replace_restart_revert_and_frozen_issued_evidence() {
         201,
     );
     let secret = endpoint["secret"].as_str().unwrap();
-    let bf = s.post(BACKFILLS, range());
+    let mut window = range();
+    window["timeframe_start"] = json!(START);
+    let headers = [("Idempotency-Key", "february")];
+    let bf = s
+        .call("POST", BACKFILLS, window.clone(), &headers, 200)
+        .body;
+    assert_eq!(bf["status"], "pending");
+    s.usage(&sub, 8);
+    let replay = s.call("POST", BACKFILLS, window, &headers, 200);
+    assert_eq!(replay.headers["idempotent-replayed"], "true");
+    assert_eq!(replay.body, bf);
+    assert_eq!(s.get(BACKFILLS)["data"], json!([bf]));
+    s.usage(&sub, 8);
     assert_eq!(bf["customer_id"], s.owner);
     assert_eq!(bf["replace_existing_events"], true);
     assert_eq!(bf["close_time"], "2026-03-02T12:00:00Z");
     let row = event("one", "a", 3);
     s.stage(&bf, json!([row, row]));
+    s.usage(&sub, 8);
     s.stage(&bf, json!([row]));
+    s.usage(&sub, 8);
     assert_eq!(s.get(&path(&bf))["events_ingested"], 1);
     assert_eq!(s.lookup(json!(["one"])).as_array().unwrap().len(), 1);
     assert_eq!(s.volume(), 1);
     assert_eq!(s.read(), (1, 8));
     let close = s.change(&bf, "close", "pending");
     assert_eq!(close["close_time"], AFTER_GRACE);
-    s.send("POST", &stage(&bf), json!({"events":[row]}), 400);
+    s.usage(&sub, 8);
+    public::constraint_error(
+        &s.send("POST", &stage(&bf), json!({"events":[row]}), 400),
+        "Backfill is closed",
+    );
+    assert_eq!(s.get(&path(&bf)), close);
+    s.usage(&sub, 8);
     for op in ["close", "revert"] {
-        s.send("POST", &format!("{}/{op}", path(&bf)), Value::Null, 400);
+        let error = s.send("POST", &format!("{}/{op}", path(&bf)), Value::Null, 400);
+        public::constraint_error(&error, "Invalid or conflicting backfill transition");
+        assert_eq!(s.get(&path(&bf)), close);
+        s.usage(&sub, 8);
     }
     assert_eq!(s.read(), (1, 8));
     assert!(s.hooks().is_empty());
     let s = s.restart();
+    s.usage(&sub, 8);
     let recorder = receiver::Recorder::attach(&s.c, url, [500, 204, 204]);
     s.drain();
     let reflected = s.get(&path(&bf));
     assert_eq!(reflected["status"], "reflected");
+    s.usage(&sub, 3);
     assert_eq!(s.read(), (2, 3));
     assert_eq!(s.volume(), 2);
     let found = s.lookup(json!(["one"]));
@@ -337,13 +409,25 @@ fn manual_replace_restart_revert_and_frozen_issued_evidence() {
             .unwrap(),
         invoice
     );
-    s.change(&bf, "revert", "pending_revert");
-    s.send("POST", BACKFILLS, range(), 400);
+    let pending = s.change(&bf, "revert", "pending_revert");
+    s.usage(&sub, 3);
+    for body in [
+        range(),
+        json!({"timeframe_start":START,"timeframe_end":NOW}),
+    ] {
+        public::constraint_error(
+            &s.send("POST", BACKFILLS, body, 400),
+            "Overlapping pending backfill",
+        );
+        assert_eq!(s.get(BACKFILLS)["data"], json!([pending]));
+        s.usage(&sub, 3);
+    }
     assert_eq!(s.read(), (2, 3));
     s.drain();
     let reverted = s.get(&path(&bf));
     assert_eq!(reverted["status"], "reverted");
     assert_eq!(reverted["reverted_at"], AFTER_GRACE);
+    s.usage(&sub, 8);
     assert_eq!(s.read(), (3, 8));
     let found = s.lookup(json!(["one"]));
     assert_eq!(found[0]["deprecated"], false);
@@ -374,39 +458,77 @@ fn manual_replace_restart_revert_and_frozen_issued_evidence() {
 #[test]
 fn additive_schedule_scope_overlap_and_early_cancel() {
     let s = Test::new();
+    let sub = s.meter(START);
     let b = s.customer("b");
+    let b_sub = s.meter_for(&b, START, "monthly");
+    let usage = |units| {
+        s.usage(&sub, units);
+        s.usage(&b_sub, 4);
+    };
     s.ingest(json!([event("x", "a", 8), event("y", "b", 4)]));
+    usage(8);
     s.advance(AFTER_GRACE);
     let mut body = range();
     body["replace_existing_events"] = json!(false);
     body["close_time"] = json!("2026-03-01T12:01:00Z");
     let add = s.post(BACKFILLS, body);
+    usage(8);
     let mut end = event("outside", "a", 9);
     end["timestamp"] = json!(NOW);
     for bad in [event("wrong", "b", 9), end, event("x", "a", 10)] {
-        s.send(
+        let error = s.send(
             "POST",
             &stage(&add),
             json!({"events":[event("x","a",3),bad]}),
             400,
         );
+        let reason = if bad["idempotency_key"] == "x" {
+            "Conflicting event bodies"
+        } else {
+            "Invalid or out-of-window UTC timestamp"
+        };
+        assert_eq!(
+            error["validation_failed"],
+            json!([{"idempotency_key":bad["idempotency_key"],"validation_errors":[reason]}])
+        );
+        assert_eq!(s.get(&path(&add)), add);
+        usage(8);
     }
-    assert_eq!(s.get(&path(&add))["events_ingested"], 0);
+    assert_eq!(add["events_ingested"], 0);
     s.stage(&add, json!([event("x", "a", 3)]));
+    let staged = s.get(&path(&add));
+    assert_eq!(staged["events_ingested"], 1);
+    usage(8);
     let mut other = range();
     other
         .as_object_mut()
         .unwrap()
         .remove("external_customer_id");
-    s.send("POST", BACKFILLS, other.clone(), 400);
+    public::constraint_error(
+        &s.send("POST", BACKFILLS, other.clone(), 400),
+        "Overlapping pending backfill",
+    );
+    assert_eq!(s.get(BACKFILLS)["data"], json!([staged]));
+    usage(8);
     other["customer_id"] = json!(s.owner);
-    s.send("POST", BACKFILLS, other.clone(), 400);
+    public::constraint_error(
+        &s.send("POST", BACKFILLS, other.clone(), 400),
+        "Overlapping pending backfill",
+    );
+    assert_eq!(s.get(BACKFILLS)["data"], json!([staged]));
+    usage(8);
     other["customer_id"] = json!(b);
     let cancel = s.post(BACKFILLS, other);
+    assert_eq!(cancel["customer_id"], b);
+    usage(8);
     s.stage(&cancel, json!([event("x", "b", 99)]));
-    s.change(&cancel, "revert", "reverted");
+    usage(8);
+    let reverted = s.change(&cancel, "revert", "reverted");
+    assert_eq!(reverted["events_ingested"], 1);
+    usage(8);
     assert_eq!(s.hooks()[0]["type"], "backfill.reverted");
     s.advance("2026-03-01T12:00:59.999999999Z");
+    usage(8);
     assert_eq!(s.read(), (1, 8));
     s.c.ok(json!({"op":"checkpoint","label":"before"}));
     for i in 0..2 {
@@ -415,17 +537,29 @@ fn additive_schedule_scope_overlap_and_early_cancel() {
         }
         s.advance("2026-03-01T12:01:00Z");
         assert_eq!(s.get(&path(&add))["status"], "reflected");
+        assert_eq!(s.get(&path(&cancel)), reverted);
+        usage(11);
         assert_eq!(s.read(), (2, 11));
         assert_eq!(s.hooks().len(), 2);
         assert_eq!(s.volume(), 3);
     }
-    s.send("PUT", "/events/x/deprecate", Value::Null, 400);
-    s.send(
-        "POST",
-        &stage(&add),
-        json!({"events":[event("x","a",1)]}),
-        400,
+    public::constraint_error(
+        &s.send("PUT", "/events/x/deprecate", Value::Null, 400),
+        "Ambiguous event ID",
     );
+    usage(11);
+    let reflected = s.get(&path(&add));
+    public::constraint_error(
+        &s.send(
+            "POST",
+            &stage(&add),
+            json!({"events":[event("x","a",1)]}),
+            400,
+        ),
+        "Backfill is closed",
+    );
+    assert_eq!(s.get(&path(&add)), reflected);
+    usage(11);
 }
 
 #[test]
@@ -477,8 +611,15 @@ fn filtered_replacement_catches_matching_late_arrivals_only() {
 #[test]
 fn validation_paging_dry_run_and_replay() {
     let s = Test::new();
+    let sub = s.meter(START);
+    s.ingest(json!([event("x", "a", 8)]));
+    s.usage(&sub, 8);
     let mut spec = range();
-    s.send("POST", BACKFILLS, spec.clone(), 400);
+    public::constraint_error(
+        &s.send("POST", BACKFILLS, spec.clone(), 400),
+        "Invalid backfill duration or reporting boundary",
+    );
+    s.usage(&sub, 8);
     for f in [
         "",
         "units",
@@ -488,11 +629,16 @@ fn validation_paging_dry_run_and_replay() {
         "1 + 1",
     ] {
         spec["deprecation_filter"] = json!(f);
-        s.send("POST", BACKFILLS, spec.clone(), 400);
+        public::validation_error(
+            &s.send("POST", BACKFILLS, spec.clone(), 400),
+            "deprecation_filter",
+        );
+        s.usage(&sub, 8);
     }
     spec["deprecation_filter"] = json!("region = 'west'");
     spec["replace_existing_events"] = json!(false);
-    s.send("POST", BACKFILLS, spec, 400);
+    public::validation_error(&s.send("POST", BACKFILLS, spec, 400), "deprecation_filter");
+    s.usage(&sub, 8);
     s.advance(AFTER_GRACE);
     let mut valid = range();
     valid["timeframe_start"] = json!("2026-01-29T00:00:00Z");
@@ -506,7 +652,17 @@ fn validation_paging_dry_run_and_replay() {
     ] {
         let mut bad = valid.clone();
         bad[field] = v;
-        s.send("POST", BACKFILLS, bad, 400);
+        let error = s.send("POST", BACKFILLS, bad, 400);
+        let message = match field {
+            "close_time" => "Close time must be in the future",
+            "customer_id" | "external_customer_id" => {
+                "Expected one known customer or account-wide scope"
+            }
+            _ => "Invalid backfill duration or reporting boundary",
+        };
+        public::constraint_error(&error, message);
+        assert_eq!(s.get(BACKFILLS)["data"], json!([]));
+        s.usage(&sub, 8);
     }
     let dry = s.call(
         "POST",
@@ -517,38 +673,62 @@ fn validation_paging_dry_run_and_replay() {
     );
     assert_eq!(dry.headers["orb-dry-run"], "true");
     assert_eq!(s.get(BACKFILLS)["data"], json!([]));
+    s.usage(&sub, 8);
     let headers = [("Idempotency-Key", "create")];
     let first = s.call("POST", BACKFILLS, valid.clone(), &headers, 200);
+    assert_eq!(first.headers["idempotency-key"], "create");
+    s.usage(&sub, 8);
+    let adjacent = json!({
+        "timeframe_start":"2026-01-28T00:00:00Z","timeframe_end":"2026-01-29T00:00:00Z"
+    });
+    let conflict = s.call("POST", BACKFILLS, adjacent.clone(), &headers, 409);
+    assert_eq!(conflict.headers["idempotency-key"], "create");
+    assert!(!conflict.headers.contains_key("idempotent-replayed"));
+    assert_eq!(
+        conflict.body["type"],
+        "https://docs.withorb.com/reference/error-responses#409-resource-conflict"
+    );
+    assert_eq!(s.get(BACKFILLS)["data"], json!([first.body]));
+    s.usage(&sub, 8);
     let replay = s.call("POST", BACKFILLS, valid, &headers, 200);
     assert_eq!(replay.headers["idempotent-replayed"], "true");
     assert_eq!(replay.body, first.body);
-    let account = s.post(
-        BACKFILLS,
-        json!({"timeframe_start":"2026-01-28T00:00:00Z","timeframe_end":"2026-01-29T00:00:00Z"}),
-    );
+    s.usage(&sub, 8);
+    s.advance("2026-03-01T12:00:01Z");
+    let account = s.post(BACKFILLS, adjacent);
     assert!(account["customer_id"].is_null());
+    s.usage(&sub, 8);
     let mut overlap = range();
     overlap["timeframe_start"] = json!("2026-01-28T23:00:00Z");
     overlap["timeframe_end"] = json!("2026-01-29T00:00:00Z");
-    s.send("POST", BACKFILLS, overlap, 400);
+    public::constraint_error(
+        &s.send("POST", BACKFILLS, overlap, 400),
+        "Overlapping pending backfill",
+    );
+    s.usage(&sub, 8);
     let page = s.get(&format!("{BACKFILLS}?status=pending&limit=1"));
+    assert_eq!(page["data"], json!([account]));
+    assert_eq!(page["pagination_metadata"]["has_more"], true);
     let token = page["pagination_metadata"]["next_cursor"].as_str().unwrap();
     let next = s.get(&format!("{BACKFILLS}?status=pending&cursor={token}"));
-    assert_ne!(id(&page["data"][0]), id(&next["data"][0]));
+    assert_eq!(next["data"], json!([first.body]));
     assert_eq!(next["pagination_metadata"]["has_more"], false);
-    s.send(
+    let error = s.send(
         "GET",
         &format!("{BACKFILLS}?status=reverted&cursor={token}"),
         Value::Null,
         400,
     );
+    public::validation_error(&error, "cursor");
     assert_eq!(
         s.get(&format!("{BACKFILLS}?customer_id={}", s.owner))["data"],
         json!([first.body])
     );
     s.change(&account, "revert", "reverted");
+    s.usage(&sub, 8);
     s.advance("2026-03-02T12:00:00Z");
     assert_eq!(s.get(&path(&first.body))["status"], "reflected");
+    s.usage(&sub, 0);
     assert_eq!(
         s.get(&format!("{BACKFILLS}?status=reverted"))["data"]
             .as_array()
@@ -589,22 +769,8 @@ fn reverting_one_layer_preserves_later_replacements_and_earlier_edits() {
 #[test]
 fn subscription_calendar_grace_issue_guard_and_unresolved_alias() {
     let s = Test::new();
-    let item = s.send("POST", "/items", json!({"name":"Calls"}), 201);
-    let price = json!({"model_type":"unit","name":"Calls","item_id":id(&item),"cadence":"monthly",
-        "unit_config":{"unit_amount":"1"},"billable_metric_id":"metric_synthetic"});
-    let plan = s.send(
-        "POST",
-        "/plans",
-        json!({"name":"Metered","currency":"USD","prices":[{"price":price}]}),
-        201,
-    );
-    let subscription = s.send(
-        "POST",
-        "/subscriptions",
-        json!({"customer_id":s.owner,"plan_id":id(&plan),
-        "start_date":"2026-02-01T00:00:00Z"}),
-        201,
-    );
+    let sub = s.meter("2026-02-01T00:00:00Z");
+    let subscription = s.get(&format!("/subscriptions/{sub}"));
     assert_eq!(subscription["current_billing_period_start_date"], NOW);
     let mut current = event("current", "a", 3);
     current["timestamp"] = json!(NOW);
@@ -613,12 +779,21 @@ fn subscription_calendar_grace_issue_guard_and_unresolved_alias() {
         current,
         event("late", "unknown", 4)
     ]));
-    s.send("PUT", "/events/unknown", amendment(2), 404);
-    s.send("PUT", "/events/late/deprecate", Value::Null, 400);
+    s.usage(&sub, 8);
+    public::constraint_error(
+        &s.send("PUT", "/events/late/deprecate", Value::Null, 400),
+        "Event customer must exist",
+    );
+    s.usage(&sub, 8);
     s.advance("2026-03-01T11:59:59.999999999Z");
     let issued = s.issued();
-    s.send("PUT", "/events/prior/deprecate", Value::Null, 400);
+    public::constraint_error(
+        &s.send("PUT", "/events/prior/deprecate", Value::Null, 400),
+        "Already invoiced",
+    );
+    s.usage(&sub, 8);
     s.send("PUT", "/events/prior", amendment(5), 200);
+    s.usage(&sub, 5);
     assert_eq!(
         s.db.read(|st| Ok(st.resources["customer.invoice.fixed"].clone()))
             .unwrap(),
@@ -626,6 +801,7 @@ fn subscription_calendar_grace_issue_guard_and_unresolved_alias() {
     );
     s.advance(AFTER_GRACE);
     s.send("PUT", "/events/prior", amendment(4), 400);
+    s.usage(&sub, 5);
     s.send("PUT", "/events/current/deprecate", Value::Null, 200);
     assert_eq!(s.read().1, 5);
 }
@@ -634,31 +810,50 @@ fn subscription_calendar_grace_issue_guard_and_unresolved_alias() {
 fn distinct_rolling_quotas_per_operation_and_customer() {
     let s = Test::new();
     let b = s.customer("b");
-    for owner in [&s.owner, &b] {
-        s.seed(&format!("customer.subscription.{owner}"),json!({"id":owner,"customer":{"id":owner},"status":"active",
-            "current_billing_period_start_date":"2026-02-01T00:00:00Z","current_billing_period_end_date":"2027-01-01T00:00:00Z"}));
-    }
+    let sub = s.meter_for(&s.owner, START, "annual");
+    let other = s.meter_for(&b, START, "annual");
     let mut rows: Vec<_> = (0..=100).map(|i| event(&format!("e{i}"), "a", 1)).collect();
     rows.push(event("b", "b", 9));
     s.ingest(Value::Array(rows));
+    s.usage(&sub, 101);
+    s.usage(&other, 9);
     for i in 0..100 {
         s.send("PUT", &format!("/events/e{i}"), amendment(2), 200);
+        s.usage(&sub, 102 + i);
     }
     s.send("PUT", "/events/e0", amendment(3), 200);
-    s.send("PUT", "/events/e100", amendment(2), 400);
+    s.usage(&sub, 202);
+    let exhausted = |target, body| {
+        public::constraint_error(
+            &s.send("PUT", target, body, 400),
+            "Customer correction quota exhausted",
+        );
+    };
+    exhausted("/events/e100", amendment(2));
+    s.usage(&sub, 202);
     assert_eq!(s.read().1, 202);
     for i in 0..100 {
         s.send("PUT", &format!("/events/e{i}/deprecate"), Value::Null, 200);
+        s.usage(&sub, 199 - 2 * i);
     }
-    s.send("PUT", "/events/e100/deprecate", Value::Null, 400);
+    s.send("PUT", "/events/e0/deprecate", Value::Null, 200);
+    s.usage(&sub, 1);
+    exhausted("/events/e100/deprecate", Value::Null);
+    s.usage(&sub, 1);
     s.send("PUT", "/events/b/deprecate", Value::Null, 200);
+    s.usage(&other, 0);
     assert_eq!(s.lookup(json!(["b"]))[0]["deprecated"], true);
     assert_eq!(s.read().1, 1);
     s.advance("2026-06-08T23:59:59.999999999Z");
-    s.send("PUT", "/events/e100", amendment(2), 400);
+    exhausted("/events/e100", amendment(2));
+    s.usage(&sub, 1);
+    exhausted("/events/e100/deprecate", Value::Null);
+    s.usage(&sub, 1);
     s.advance("2026-06-09T00:00:00Z");
     s.send("PUT", "/events/e100", amendment(2), 200);
+    s.usage(&sub, 2);
     s.send("PUT", "/events/e100/deprecate", Value::Null, 200);
+    s.usage(&sub, 0);
     assert_eq!(s.read().1, 0);
 }
 

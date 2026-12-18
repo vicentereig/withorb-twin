@@ -2,13 +2,6 @@
 //! processing request does not settle it. Payments owns terminal callbacks.
 use super::*;
 
-fn observe(state: &mut State, work: Work, outcome: Outcome, response: Value) -> Result<()> {
-    let mut q = Queue::load(state)?;
-    let id = q.enqueue(state, work)?;
-    q.dispatch(state, &id, outcome, response, None)?;
-    q.save(state)
-}
-
 pub(crate) fn charge(state: &mut State, doc: &Value, route: &Value, outcome: &str) -> Result<()> {
     let attempt = &doc["payment_attempts"][0];
     let destination = match field(route, "provider")? {
@@ -45,12 +38,16 @@ pub(crate) fn charge(state: &mut State, doc: &Value, route: &Value, outcome: &st
     } else {
         Outcome::Accepted
     };
-    observe(
+    let mut queue = Queue::load(state)?;
+    let id = queue.enqueue(state, work)?;
+    queue.dispatch(
         state,
-        work,
+        &id,
         result,
         json!({"transaction":attempt["payment_provider_id"],"status":outcome}),
-    )
+        None,
+    )?;
+    queue.save(state)
 }
 
 pub(crate) fn report(state: &mut State, doc: &Value, context: &Value) -> Result<()> {
@@ -65,19 +62,31 @@ pub(crate) fn report(state: &mut State, doc: &Value, context: &Value) -> Result<
         taxes.push(json!({"id":line["id"],"tax":line["tax"].take()}));
         line.as_object_mut().context("tax line")?.remove("tax");
     }
-    observe(
+    let mut queue = Queue::load(state)?;
+    let calculation = queue.enqueue(
         state,
         Work::payment(Kind::TaxCalculation, destination, request)?,
+    )?;
+    queue.dispatch(
+        state,
+        &calculation,
         Outcome::Accepted,
         json!({"lines":taxes}),
+        None,
     )?;
-    let report = json!({"id":doc["id"],"revision":doc["issued_at"],"context":context});
-    observe(
-        state,
-        Work::payment(Kind::TaxReport, destination, report)?,
-        Outcome::Accepted,
-        Value::Null,
-    )
+    let mut report = json!({"id":doc["id"],"revision":doc["issued_at"],"context":context});
+    if destination == "stripe" {
+        // Stripe Tax creates its transaction from the accepted calculation.
+        report["calculation"] = json!(
+            queue
+                .record(&calculation)
+                .context("Missing tax calculation")?
+                .id
+        );
+    }
+    let id = queue.enqueue(state, Work::payment(Kind::TaxReport, destination, report)?)?;
+    queue.dispatch(state, &id, Outcome::Accepted, Value::Null, None)?;
+    queue.save(state)
 }
 
 pub(crate) fn reverse(state: &mut State, resource: &Value, row: &Value) -> Result<()> {
@@ -87,13 +96,25 @@ pub(crate) fn reverse(state: &mut State, resource: &Value, row: &Value) -> Resul
     else {
         return Ok(());
     };
-    let request = json!({"id":resource["id"],"revision":resource["created_at"],"reversal":row});
-    observe(
-        state,
-        Work::payment(Kind::TaxReversal, provider, request)?,
-        Outcome::Accepted,
-        Value::Null,
-    )
+    let mut request = json!({"id":resource["id"],"revision":resource["created_at"],"reversal":row});
+    let mut queue = Queue::load(state)?;
+    if provider == "stripe" {
+        let report = queue
+            .jobs
+            .values()
+            .find(|job| {
+                job.kind == Kind::TaxReport
+                    && job.destination == provider
+                    && job.resource == row["invoice_id"]
+                    && job.request["context"] == row["context"]
+            })
+            .and_then(|job| queue.record(&job.id))
+            .context("Missing Stripe Tax transaction")?;
+        request["original_transaction"] = json!(report.id);
+    }
+    let id = queue.enqueue(state, Work::payment(Kind::TaxReversal, provider, request)?)?;
+    queue.dispatch(state, &id, Outcome::Accepted, Value::Null, None)?;
+    queue.save(state)
 }
 
 pub(crate) fn void_credit(

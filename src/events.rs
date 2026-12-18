@@ -7,6 +7,7 @@ mod filter;
 mod projection;
 
 pub(crate) use backfills::transition;
+pub(crate) use projection::history;
 pub use projection::{effective, version};
 
 use crate::{
@@ -181,6 +182,14 @@ pub fn accept(state: &mut State, events: &[Value], grace_seconds: u32) -> Result
     )
 }
 
+pub(crate) fn sequence(state: &State) -> u64 {
+    state
+        .resources
+        .get(SEQUENCE)
+        .and_then(Value::as_u64)
+        .unwrap_or_default()
+}
+
 fn batch(
     state: &mut State,
     events: &[Value],
@@ -253,11 +262,7 @@ fn batch(
     if events.is_empty() || !failures.is_empty() {
         return Ok(invalid(failures));
     }
-    let mut sequence = state
-        .resources
-        .get(SEQUENCE)
-        .and_then(Value::as_u64)
-        .unwrap_or_default();
+    let mut sequence = sequence(state);
     let added = pending.len();
     if backfill.is_none()
         && (state.webhooks.selected("ingestion.unmatched_customer_ids")

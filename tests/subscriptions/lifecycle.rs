@@ -15,11 +15,23 @@ fn send(t: &Twin, p: &str, b: Value, h: &[(&str, &str)], code: u16) -> Value {
         },
     );
     assert_eq!(r.status, code, "{p} {}", r.body);
-    if h.contains(&("Dry-Run", "true")) {
+    if code < 300
+        && h.iter()
+            .any(|(k, v)| *k == "Dry-Run" && v.eq_ignore_ascii_case("true"))
+    {
         assert_eq!(r.headers["orb-dry-run"], "true")
     }
     r.body
 }
+fn invalid(body: Value, field: &str) {
+    assert_eq!(
+        body,
+        json!({"status":400,"title":"Invalid request","detail":"Invalid request",
+        "type":"https://docs.withorb.com/reference/error-responses#400-request-validation-errors",
+        "validation_errors":[format!("Invalid or missing {field}")]})
+    );
+}
+
 fn change(row: &Value) -> String {
     format!(
         "/subscription_changes/{}",
@@ -57,12 +69,24 @@ fn preview_stage_restart_settle_once() {
     let t = &c.twin;
     let owner = checkout(t);
     let account = format!("/customers/{}", owner["id"].as_str().unwrap());
+    let body =
+        json!({"customer_id":owner["id"], "plan_id":get(t,"/plans/external_plan_id/A")["id"]});
     let sequence = json!(snapshot(&db))["sequence"].clone();
+    invalid(
+        send(
+            t,
+            "/subscriptions",
+            body.clone(),
+            &[("Dry-Run", "True"), ("Idempotency-Key", "preview")],
+            400,
+        ),
+        "Dry-Run with Idempotency-Key",
+    );
     let preview = send(
         t,
         "/subscriptions",
-        creation(),
-        &[ALL, ("Dry-Run", "true")],
+        body.clone(),
+        &[ALL, ("Dry-Run", "True")],
         201,
     );
     let inv = &preview["changed_resources"]["created_invoices"][0];
@@ -73,7 +97,9 @@ fn preview_stage_restart_settle_once() {
     assert_eq!(t.get(&path(&preview)).status, 404);
     assert!(get(t, &account)["currency"].is_null());
     assert_eq!(json!(snapshot(&db))["sequence"], sequence);
-    let stage = send(t, "/subscriptions", creation(), &[STAGE, PAYABLE], 201);
+    assert!(data(&get(t, "/invoices")).is_empty());
+    assert_eq!(get(t, &account)["balance"], "0.00");
+    let stage = send(t, "/subscriptions", body, &[STAGE, PAYABLE], 201);
     let staged_invoice = &stage["changed_resources"]["created_invoices"][0];
     assert_ne!(inv["id"], staged_invoice["id"]);
     assert_ne!(
@@ -99,13 +125,31 @@ fn preview_stage_restart_settle_once() {
     let c = client(Some(&db), json!({}));
     let t = &c.twin;
     let detail = get(t, &p);
-    assert_eq!(detail["subscription"]["id"], stage["id"]);
+    assert_eq!(detail["subscription"], stage);
+    assert_eq!(detail["expiration_time"], "2026-03-02T00:00:00Z");
+    assert_eq!(listed["data"][0]["id"], detail["id"]);
     assert_eq!(
-        detail["subscription"]["changed_resources"]["created_invoices"][0],
-        *staged_invoice
+        listed["data"][0]["expiration_time"],
+        detail["expiration_time"]
     );
-    bad(t, &p, "apply", json!({"previously_collected_amount":"-5"}));
-    assert_eq!(get(t, &p)["status"], "pending");
+    assert_eq!(detail["status"], "pending");
+    for (amount, field) in [("-5", "amount"), ("40.001", "payment")] {
+        invalid(
+            send(
+                t,
+                &format!("{p}/apply"),
+                json!({"previously_collected_amount":amount}),
+                &[("Idempotency-Key", "settle")],
+                400,
+            ),
+            field,
+        );
+        assert_eq!(get(t, &p), detail);
+        assert!(data(&get(t, "/subscriptions")).is_empty());
+        assert!(data(&get(t, "/invoices")).is_empty());
+        assert!(data(&get(t, &format!("{account}/balance_transactions"))).is_empty());
+        assert_eq!(get(t, &account)["balance"], "0.00");
+    }
     let body = json!({"mark_as_paid":true,"previously_collected_amount":"45"});
     let dry = send(
         t,
@@ -115,6 +159,7 @@ fn preview_stage_restart_settle_once() {
         200,
     );
     let projected = &dry["subscription"]["changed_resources"]["created_invoices"][0];
+    assert_eq!(dry["subscription"]["customer"]["balance"], "5.00");
     assert_ne!(projected["id"], staged_invoice["id"]);
     assert_eq!(projected["status"], "paid");
     assert!(invoices(&db).is_empty());
@@ -127,6 +172,8 @@ fn preview_stage_restart_settle_once() {
         200,
     );
     assert_eq!(paid["status"], "applied");
+    assert_eq!(paid["subscription"]["customer"], get(t, &account));
+    assert_eq!(paid["subscription"]["customer"]["balance"], "5.00");
     let posted = &paid["subscription"]["changed_resources"]["created_invoices"][0];
     assert_eq!(posted["status"], "paid");
     for transient in [inv, staged_invoice, projected] {
@@ -138,23 +185,56 @@ fn preview_stage_restart_settle_once() {
         );
     }
     assert_eq!(get(t, &p), paid);
-    assert_eq!(
+    drop(c);
+    let c = client(Some(&db), json!({}));
+    let t = &c.twin;
+    let retry = t.call(
+        &format!("{p}/apply"),
+        Options {
+            method: "POST",
+            body: Some(body.clone()),
+            headers: &[("Idempotency-Key", "settle")],
+            ..Default::default()
+        },
+    );
+    assert_eq!(retry.status, 200);
+    assert_eq!(retry.headers["idempotent-replayed"], "true");
+    assert_eq!(retry.body, paid);
+    invalid(
         send(
             t,
             &format!("{p}/apply"),
-            body.clone(),
-            &[("Idempotency-Key", "settle")],
-            200
+            body,
+            &[("Idempotency-Key", "fresh")],
+            400,
         ),
-        paid
+        "status",
     );
-    bad(t, &p, "apply", body);
+    assert_eq!(get(t, &p), paid);
+    let applied = get(
+        t,
+        "/subscription_changes?external_customer_id=payer&status=applied",
+    );
+    assert_eq!(data(&applied).len(), 1);
+    assert_eq!(applied["data"][0]["id"], paid["id"]);
+    assert_eq!(applied["data"][0]["subscription_id"], stage["id"]);
     assert_eq!(data(&get(t, "/subscriptions")).len(), 1);
     assert_eq!(get(t, &account)["balance"], "5.00");
     assert_eq!(
-        data(&get(t, &format!("{account}/balance_transactions"))).len(),
-        1
+        get(t, &path(&stage))["customer"],
+        paid["subscription"]["customer"]
     );
+    let tx = get(t, &format!("{account}/balance_transactions"));
+    assert_eq!(data(&tx).len(), 1);
+    assert_eq!(tx["data"][0]["type"], "increment");
+    assert_eq!(tx["data"][0]["amount"], "5.00");
+    assert_eq!(tx["data"][0]["ending_balance"], "5.00");
+    let public = get(t, "/invoices");
+    assert_eq!(data(&public).len(), 1);
+    assert_eq!(public["data"][0]["id"], posted["id"]);
+    assert_eq!(public["data"][0]["status"], "paid");
+    assert_eq!(public["data"][0]["amount_due"], "0.00");
+    assert_eq!(public["data"][0]["currency"], "USD");
     let docs = invoices(&db);
     assert_eq!(docs.len(), 1);
     assert_eq!(docs[0], *posted);
@@ -452,6 +532,30 @@ fn fully_discounted_fee_needs_no_correction() {
     );
 }
 
+fn assert_locked(t: &Twin, before: &Value, staged: &Value) {
+    let path = path(before);
+    let mut expected = before.clone();
+    expected["pending_subscription_change"] = staged["pending_subscription_change"].clone();
+    assert_eq!(get(t, &path), expected);
+    let pending = get(t, &change(staged));
+    assert_eq!(pending["status"], "pending");
+    for key in [
+        "plan",
+        "trial_info",
+        "price_intervals",
+        "active_plan_phase_order",
+        "fixed_fee_quantity_schedule",
+    ] {
+        assert_eq!(pending["subscription"][key], staged[key], "{key}");
+    }
+    invalid(
+        call(t, "PUT", &path, json!({"net_terms":3}), 400),
+        "pending_subscription_change",
+    );
+    assert_eq!(get(t, &path), expected);
+    assert_eq!(get(t, &change(staged)), pending);
+}
+
 #[test]
 fn pending_edit_locks_until_cancellation_or_expiration() {
     let c = client(None, json!({}));
@@ -474,29 +578,31 @@ fn pending_edit_locks_until_cancellation_or_expiration() {
         stage["changed_resources"]["created_invoices"][0]["total"],
         "120.00"
     );
-    assert_eq!(
-        get(t, &p)["pending_subscription_change"],
-        stage["pending_subscription_change"]
-    );
-    assert_eq!(
-        get(t, &p)["fixed_fee_quantity_schedule"],
-        original["fixed_fee_quantity_schedule"]
-    );
+    assert_locked(t, &original, &stage);
     bad(t, &p, "cancel", json!({"cancel_option":"immediate"}));
-    call(t, "PUT", &p, json!({"net_terms":3}), 400);
-    assert_eq!(
-        action(t, &key, "cancel", Value::Null)["status"],
-        "cancelled"
-    );
+    let cancelled = action(t, &key, "cancel", Value::Null);
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(get(t, &key), cancelled);
     assert_eq!(get(t, &p), original);
-    bad(t, &key, "apply", json!({}));
+    invalid(
+        call(t, "POST", &format!("{key}/apply"), json!({}), 400),
+        "status",
+    );
+    assert_eq!(get(t, &key), cancelled);
     let second = change(&edit());
     advance(&c, "2026-03-01T23:59:59Z");
     assert_eq!(get(t, &second)["status"], "pending");
     advance(&c, "2026-03-02T00:00:00Z");
-    assert_eq!(get(t, &second)["status"], "cancelled");
-    bad(t, &second, "apply", json!({}));
+    let expired = get(t, &second);
+    assert_eq!(expired["status"], "cancelled");
+    assert_eq!(expired["cancelled_at"], expired["expiration_time"]);
+    invalid(
+        call(t, "POST", &format!("{second}/apply"), json!({}), 400),
+        "status",
+    );
+    assert_eq!(get(t, &second), expired);
     call(t, "PUT", &p, json!({"net_terms":3}), 200);
+    assert_eq!(get(t, &p)["net_terms"], 3);
 }
 
 fn coupon(t: &Twin) -> Value {
@@ -660,6 +766,33 @@ fn switch_reserves_release_archive_reuse_and_expiry() {
     advance(&c, "2026-04-01T00:00:00Z");
     assert!(get(t, &path(&earned))["redeemed_coupon"].is_null());
     assert_eq!(get(t, &cp)["times_redeemed"], 1);
+    advance(&c, "2026-04-01T00:00:01Z");
+    let docs = get(
+        t,
+        &format!(
+            "/invoices?subscription_id={}",
+            earned["id"].as_str().unwrap()
+        ),
+    );
+    assert_eq!(data(&docs).len(), 2);
+    assert_eq!(docs["data"][1]["total"], "45.00");
+    assert_eq!(docs["data"][0]["invoice_date"], "2026-04-01T00:00:00Z");
+    assert_eq!(docs["data"][0]["total"], "60.00");
+    // Isolate archive rejection from the first coupon's one-slot limit.
+    action(t, &coupon_path(&second), "archive", Value::Null);
+    let before = get(t, &p);
+    invalid(
+        call(
+            t,
+            "POST",
+            &format!("{p}/redeem_coupon"),
+            json!({"coupon_id":second["id"],"change_option":"immediate"}),
+            400,
+        ),
+        "coupon_id",
+    );
+    assert_eq!(get(t, &p), before);
+    assert_eq!(get(t, &coupon_path(&second))["times_redeemed"], 1);
 }
 
 fn version(t: &Twin, plan: &Value, id: &Value) {
@@ -720,17 +853,21 @@ fn migration_versions_are_exact_before_candidate_selection() {
     assert_eq!(get(t, &path(&second)), second);
 }
 
+fn overridden(t: &Twin, id: &Value, plan: &Value) -> Value {
+    let mut b = creation();
+    let mut x = unit(id, "Override");
+    x["currency"] = json!("USD");
+    b["replace_prices"] = json!([{"replaces_price_id":plan["prices"][0]["id"],"price":x}]);
+    post(t, "/subscriptions", b)
+}
+
 #[test]
 fn migration_rolls_back_only_credit_row() {
     let c = client(None, json!({}));
     let t = &c.twin;
     let id = basic(t);
     let a = get(t, "/plans/external_plan_id/A");
-    let mut b = creation();
-    let mut x = unit(&id, "Override");
-    x["currency"] = json!("USD");
-    b["replace_prices"] = json!([{"replaces_price_id":a["prices"][0]["id"],"price":x}]);
-    let local = post(t, "/subscriptions", b);
+    let local = overridden(t, &id, &a);
     let standard = subscribe(t, "A");
     version(t, &a, &id);
     advance(&c, "2026-03-15T12:00:00Z");
@@ -790,12 +927,16 @@ fn manual_issuance_checks_the_paid_document_and_leaves_drafts_uncredited() {
     assert_eq!(invoice["status"], "paid");
     assert_eq!(invoice["total"], "60.00");
     let draft = post(t, "/subscriptions", body);
+    let peer = overridden(t, &id, &staged["plan"]);
     version(t, &staged["plan"], &id);
     drop(c);
     let c = client(Some(&db), json!({}));
     let t = &c.twin;
     advance(&c, "2026-03-15T12:00:00Z");
     let before = get(t, &path(&staged));
+    let invoice_url = format!("/invoices/{}", invoice["id"].as_str().unwrap());
+    let settled = get(t, &invoice_url);
+    assert_eq!(settled["status"], "paid");
     let m = migration_path(&post(
         t,
         "/migrations",
@@ -809,8 +950,21 @@ fn manual_issuance_checks_the_paid_document_and_leaves_drafts_uncredited() {
     assert_eq!(data(&failed).len(), 1);
     assert_eq!(failed["data"][0]["subscription_id"], staged["id"]);
     assert!(failed["data"][0]["effective_date"].is_null());
+    assert_eq!(
+        failed["data"][0]["failure_reason"],
+        "Advance fee requires an invoice credit or void"
+    );
     assert_eq!(before, get(t, &path(&staged)));
+    assert_eq!(get(t, &invoice_url), settled);
     assert_eq!(get(t, &path(&draft))["plan"]["version"], 2);
+    let migrated = get(t, &path(&peer));
+    assert_eq!(migrated["plan"]["version"], 2);
+    assert_eq!(migrated["price_intervals"][0], peer["price_intervals"][0]);
+    assert_eq!(migrated["price_intervals"][1]["price"]["name"], "Extra");
+    assert_eq!(
+        data(&get(t, &format!("{m}/subscriptions?status[]=completed"))).len(),
+        2
+    );
     assert!(
         !snapshot(&db)
             .resources
@@ -852,11 +1006,12 @@ fn grace_cancel_scoped_lists_and_partial_scheduling() {
     );
     advance(&c, "2026-03-01T00:04:00Z");
     assert!(data(&get(t, &format!("{m}/subscriptions"))).is_empty());
-    assert_eq!(
-        action(t, &scoped, "cancel", Value::Null)["status"],
-        "canceled"
-    );
+    let canceled = action(t, &scoped, "cancel", Value::Null);
+    assert_eq!(canceled["status"], "canceled");
     advance(&c, "2026-03-01T00:06:00Z");
+    assert_eq!(get(t, &m), canceled);
+    assert_eq!(get(t, &scoped), canceled);
+    assert!(data(&get(t, &format!("{m}/subscriptions"))).is_empty());
     assert_eq!(get(t, &path(&first)), first);
     assert_eq!(get(t, &path(&second)), second);
     body["skip_grace_period"] = json!(true);
@@ -871,6 +1026,8 @@ fn grace_cancel_scoped_lists_and_partial_scheduling() {
     let rows = get(t, &format!("{m}/subscriptions"));
     assert_eq!(data(&rows).len(), 1);
     assert_eq!(rows["data"][0]["status"], "scheduled");
+    assert_eq!(rows["data"][0]["effective_date"], "2026-04-01T00:00:00Z");
+    assert_eq!(get(t, &format!("{base}{m}")), get(t, &m));
     let p = format!(
         "/subscriptions/{}",
         rows["data"][0]["subscription_id"].as_str().unwrap()
@@ -1083,21 +1240,55 @@ fn paid_only_collected_only_and_negative_difference() {
     let owner = checkout(t);
     let p = format!("/customers/{}", owner["id"].as_str().unwrap());
     for (payment, expected) in [
+        (json!({"previously_collected_amount":"42"}), "2.00"),
+        // An existing positive cash balance must survive mark-as-paid.
+        (json!({"mark_as_paid":true}), "2.00"),
         (
             json!({"mark_as_paid":true,"payment_received_date":"2026-02-28"}),
-            "0.00",
+            "2.00",
         ),
-        (json!({"previously_collected_amount":"42"}), "2.00"),
         (
             json!({"mark_as_paid":true,"previously_collected_amount":"35"}),
             "-3.00",
         ),
     ] {
         let key = change(&send(t, "/subscriptions", creation(), &[STAGE], 201));
+        let transactions = format!("{p}/balance_transactions");
+        let before = get(t, &transactions);
+        let marked_paid = payment["mark_as_paid"] == true;
+        let collected = !payment["previously_collected_amount"].is_null();
         let applied = action(t, &key, "apply", payment);
+        assert_eq!(get(t, &key), applied);
+        assert_eq!(applied["subscription"]["customer"]["balance"], expected);
         let inv = &applied["subscription"]["changed_resources"]["created_invoices"][0];
         assert_eq!(inv["status"], "paid");
         assert_eq!(get(t, &p)["balance"], expected);
+        let after = get(t, &transactions);
+        if !marked_paid {
+            // History is newest first. The invoice spends the collection credit.
+            let [debit, credit] = data(&after).as_slice() else {
+                panic!("expected exactly one collection and one invoice debit");
+            };
+            assert_eq!(credit["type"], "increment");
+            assert_eq!(credit["amount"], "42.00");
+            assert_eq!(credit["starting_balance"], "0.00");
+            assert_eq!(credit["ending_balance"], "42.00");
+            assert_eq!(debit["starting_balance"], credit["ending_balance"]);
+            assert_eq!(debit["type"], "decrement");
+            assert_eq!(debit["amount"], "40.00");
+            assert_eq!(debit["ending_balance"], expected);
+            assert_eq!(debit["invoice"]["id"], inv["id"]);
+            assert_eq!(*debit, inv["customer_balance_transactions"][0]);
+        } else if !collected {
+            assert_eq!(after, before);
+        } else {
+            assert_eq!(data(&after).len(), data(&before).len() + 1);
+            let difference = &after["data"][0];
+            assert_eq!(difference["type"], "decrement");
+            assert_eq!(difference["amount"], "5.00");
+            assert_eq!(difference["starting_balance"], "2.00");
+            assert_eq!(difference["ending_balance"], expected);
+        }
     }
     let mut upcoming = creation();
     upcoming["start_date"] = json!("2026-04-01T00:00:00Z");
@@ -1362,11 +1553,14 @@ fn staged_trial_phase_intervals_and_pinned_plan_change() {
         &[STAGE],
         200,
     );
-    assert_eq!(get(t, &p)["trial_info"], r["trial_info"]);
+    assert_locked(t, &r, &trial);
+    assert!(data(&get(t, "/invoices")).is_empty());
     let applied = action(t, &change(&trial), "apply", Value::Null);
     assert_eq!(applied["status"], "applied");
+    assert!(data(&get(t, "/invoices")).is_empty());
     assert_eq!(get(t, &p)["trial_info"]["end_date"], "2026-03-05T00:00:00Z");
     advance(&c, "2026-03-06T00:00:00Z");
+    let before_phase = get(t, &p);
     let phase = send(
         t,
         &format!("{p}/trigger_phase"),
@@ -1375,7 +1569,8 @@ fn staged_trial_phase_intervals_and_pinned_plan_change() {
         200,
     );
     assert_eq!(phase["active_plan_phase_order"], 2);
-    assert_eq!(get(t, &p)["active_plan_phase_order"], 1);
+    assert_eq!(before_phase["active_plan_phase_order"], 1);
+    assert_locked(t, &before_phase, &phase);
     action(t, &change(&phase), "apply", json!({}));
     let paid = get(t, &p);
     assert_eq!(paid["active_plan_phase_order"], 2);
@@ -1390,6 +1585,7 @@ fn staged_trial_phase_intervals_and_pinned_plan_change() {
         200,
     );
     assert_eq!(t.get("/prices/external_price_id/staged").status, 404);
+    assert_locked(t, &paid, &edit);
     action(t, &change(&edit), "cancel", Value::Null);
     assert_eq!(get(t, &p), paid);
     assert_eq!(t.get("/prices/external_price_id/staged").status, 404);
@@ -1407,7 +1603,7 @@ fn staged_trial_phase_intervals_and_pinned_plan_change() {
             .len(),
         1
     );
-    assert_eq!(get(t, &p)["plan"]["id"], ramp["id"]);
+    assert_locked(t, &paid, &switch);
     post(
         t,
         &format!("/plans/{}/versions", switch["plan"]["id"].as_str().unwrap()),
@@ -1482,3 +1678,6 @@ fn migrations_keep_usage_selection_and_supersede_future_changes() {
     assert_eq!(rows["data"][0]["status"], "skipped");
     assert!(rows["data"][0]["effective_date"].is_null());
 }
+
+#[path = "parity_45.rs"]
+mod parity_45;

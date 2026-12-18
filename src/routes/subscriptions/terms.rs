@@ -89,10 +89,10 @@ impl Command<'_, '_> {
                     )
                     .map_err(|_| Invalid("billing_cycle_anchor_configuration"))?
             };
-        let days = body["trial_duration_days"]
-            .as_u64()
-            .or_else(|| plan["trial_config"]["trial_period"].as_u64())
-            .unwrap_or(0);
+        let days = match optional_whole_number(body, "trial_duration_days")? {
+            Some(days) => days,
+            None => optional_whole_number(&plan["trial_config"], "trial_period")?.unwrap_or(0),
+        };
         let trial = if days > 0 && !s.assignments.iter().any(|a| a.trial_end.is_some()) {
             let end = self
                 .cal
@@ -106,7 +106,7 @@ impl Command<'_, '_> {
             None
         };
         let mut phases = vec![];
-        let initial = body["initial_phase_order"].as_u64().unwrap_or(1);
+        let initial = optional_whole_number(body, "initial_phase_order")?.unwrap_or(1);
         let mut at = trial.unwrap_or(start);
         if definitions.is_empty() {
             if !body["initial_phase_order"].is_null() {

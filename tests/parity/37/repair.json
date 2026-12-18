@@ -1,0 +1,75 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"POST","target":"/events/search","headers":{},"body":{"event_ids":["E1","E2"]}},
+      "reply": {"status":200,"headers":{},"body":{"data":[]}}
+    },
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"POST","target":"/ingest","headers":{"idempotency-key":"repair"},"body":{"events":[{"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","idempotency_key":"E1","properties":{"units":4,"region":"004","paid":true}},{"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","idempotency_key":"E2"}]}},
+      "reply": {"status":400,"headers":{"idempotency-key":"repair"},"body":{"type":"https://docs.withorb.com/reference/error-responses#400-request-validation-errors","status":400,"title":"Invalid request","detail":"Invalid request","validation_errors":["Invalid or missing events"],"validation_failed":[{"idempotency_key":"E2","validation_errors":["Invalid event shape"]}]}}
+    },
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"POST","target":"/events/search","headers":{},"body":{"event_ids":["E1","E2"]}},
+      "reply": {"status":200,"headers":{},"body":{"data":[]}}
+    },
+    {
+      "offset_seconds": 1,
+      "request": {"account":"synthetic","method":"POST","target":"/ingest","headers":{"idempotency-key":"repair"},"body":{"events":[{"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","idempotency_key":"E1","properties":{"units":4,"region":"004","paid":true}},{"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","idempotency_key":"E2","properties":{"units":null}}]}},
+      "reply": {"status":400,"headers":{"idempotency-key":"repair"},"body":{"type":"https://docs.withorb.com/reference/error-responses#400-request-validation-errors","status":400,"title":"Invalid request","detail":"Invalid request","validation_errors":["Invalid or missing events"],"validation_failed":[{"idempotency_key":"E2","validation_errors":["Invalid properties"]}]}}
+    },
+    {
+      "offset_seconds": 1,
+      "request": {"account":"synthetic","method":"POST","target":"/events/search","headers":{},"body":{"event_ids":["E1","E2"]}},
+      "reply": {"status":200,"headers":{},"body":{"data":[]}}
+    },
+    {
+      "offset_seconds": 1,
+      "request": {"account":"synthetic","method":"GET","target":"/events/volume?timeframe_start=2026-02-28T23:15:00Z&timeframe_end=2026-03-01T00:00:00Z","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"timeframe_start":"2026-02-28T23:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","count":0}],"pagination_metadata":{"has_more":false,"next_cursor":null}}}
+    },
+    {
+      "offset_seconds": 2,
+      "request": {"account":"synthetic","method":"POST","target":"/ingest","headers":{"idempotency-key":"repair"},"body":{"events":[{"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","idempotency_key":"E1","properties":{"units":4,"region":"004","paid":true}},{"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","idempotency_key":"E2","properties":{}}]}},
+      "reply": {"status":200,"headers":{"idempotency-key":"repair"},"body":{"validation_failed":[]}}
+    },
+    {
+      "offset_seconds": 2,
+      "request": {"account":"synthetic","method":"POST","target":"/events/search","headers":{},"body":{"event_ids":["E1","E2"]}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"id":"E1","customer_id":null,"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","properties":{"units":4,"region":"004","paid":true},"deprecated":false},{"id":"E2","customer_id":null,"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","properties":{},"deprecated":false}]}}
+    },
+    {
+      "offset_seconds": 3,
+      "request": {"account":"synthetic","method":"POST","target":"/ingest","headers":{"idempotency-key":"repair"},"body":{"events":[{"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","idempotency_key":"E1","properties":{"units":4,"region":"004","paid":true}},{"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","idempotency_key":"E2","properties":{}}]}},
+      "reply": {"status":200,"headers":{"idempotency-key":"repair","idempotent-replayed":"true"},"body":{"validation_failed":[]}}
+    },
+    {
+      "offset_seconds": 3,
+      "request": {"account":"synthetic","method":"POST","target":"/events/search","headers":{},"body":{"event_ids":["E1","E2"]}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"id":"E1","customer_id":null,"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","properties":{"units":4,"region":"004","paid":true},"deprecated":false},{"id":"E2","customer_id":null,"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","properties":{},"deprecated":false}]}}
+    },
+    {
+      "offset_seconds": 4,
+      "request": {"account":"synthetic","method":"POST","target":"/ingest","headers":{"idempotency-key":"repair"},"body":{"events":[{"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","idempotency_key":"E1","properties":{"units":4,"region":"004","paid":true}},{"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","idempotency_key":"E2","properties":{"units":10}}]}},
+      "reply": {"status":409,"headers":{"idempotency-key":"repair"},"body":{"type":"https://docs.withorb.com/reference/error-responses#409-resource-conflict","status":409,"title":"Request key already in use","detail":"Request key already in use"}}
+    },
+    {
+      "offset_seconds": 4,
+      "request": {"account":"synthetic","method":"POST","target":"/events/search","headers":{},"body":{"event_ids":["E1","E2"]}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"id":"E1","customer_id":null,"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","properties":{"units":4,"region":"004","paid":true},"deprecated":false},{"id":"E2","customer_id":null,"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","properties":{},"deprecated":false}]}}
+    },
+    {
+      "offset_seconds": 4,
+      "request": {"account":"synthetic","method":"GET","target":"/events/volume?timeframe_start=2026-02-28T23:15:00Z&timeframe_end=2026-03-01T00:00:00Z","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"timeframe_start":"2026-02-28T23:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","count":2}],"pagination_metadata":{"has_more":false,"next_cursor":null}}}
+    }
+  ]
+}

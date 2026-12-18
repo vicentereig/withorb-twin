@@ -5,6 +5,8 @@ mod common;
 #[allow(dead_code)]
 #[path = "common/control.rs"]
 mod control;
+#[path = "vcr/strict.rs"]
+mod strict;
 
 use common::{Options, Reply};
 use control::Client;
@@ -54,7 +56,7 @@ impl Store {
         let ready = c.ok(init(provider, trial));
         let endpoint = ready["s3"]["endpoint"].as_str().unwrap().to_string();
         let queue = ready["s3"]["queueUrl"].as_str().unwrap().to_string();
-        assert_eq!(queue, format!("{endpoint}/000000000000/orb-events"));
+        assert!(queue == format!("{endpoint}/000000000000/orb-events"));
         Self { c, endpoint, queue }
     }
 
@@ -86,6 +88,9 @@ impl Store {
             tokio::spawn(connection);
             let result = client.send_request(request).await.unwrap();
             assert_eq!(result.status(), status, "{method} {path}");
+            if method == "PUT" && status == 200 {
+                assert!(!result.headers()["x-amz-version-id"].is_empty());
+            }
             String::from_utf8(
                 result
                     .into_body()
@@ -125,6 +130,16 @@ impl Store {
             .as_array()
             .unwrap()
             .clone()
+    }
+
+    fn counts(&self, visible: usize, hidden: usize) {
+        let reply = self.sqs("GetQueueAttributes", json!({}));
+        let attrs = &reply["Attributes"];
+        assert_eq!(attrs["ApproximateNumberOfMessages"], visible.to_string());
+        assert_eq!(
+            attrs["ApproximateNumberOfMessagesNotVisible"],
+            hidden.to_string()
+        );
     }
 
     fn post(&self, path: &str, body: Value) -> Reply {
@@ -313,6 +328,18 @@ fn trial_charges_99_file_rows_and_one_http_row_then_resumes_on_utc_minutes() {
 #[test]
 fn setup_checks_region_permissions_distinct_buckets_filters_and_mapping() {
     let c = Client::launch(None, scope());
+    for field in ["source_access", "dead_letter_access"] {
+        for i in 0..fixture()[field].as_array().unwrap().len() {
+            let mut f = fixture();
+            let missing = f[field].as_array_mut().unwrap().remove(i);
+            assert_eq!(
+                c.call(init(f, false)),
+                json!({"error":"control_rejected"}),
+                "{field} without {missing}"
+            );
+            assert_eq!(c.twin.get("/ping").status, 401);
+        }
+    }
     for (field, invalid) in [
         (
             "queue_arn",
@@ -321,16 +348,6 @@ fn setup_checks_region_permissions_distinct_buckets_filters_and_mapping() {
         (
             "queue_arn",
             json!("arn:aws:sns:eu-west-1:000000000000:orb-events"),
-        ),
-        ("source_access", json!(["s3:ListBucket", "s3:GetObject"])),
-        (
-            "dead_letter_access",
-            json!([
-                "s3:ListBucket",
-                "s3:GetObject",
-                "s3:GetObjectAcl",
-                "s3:PutObject"
-            ]),
         ),
         ("dead_letter_bucket", json!("source-bucket")),
         ("prefix", json!("events/*")),
@@ -359,18 +376,31 @@ fn setup_checks_region_permissions_distinct_buckets_filters_and_mapping() {
 fn queue_visibility_ack_and_snapshot_control_the_actual_ingestion_path() {
     let s = Store::open(None, fixture(), false);
     s.put("same.jsonl", &row("one").to_string());
+    s.counts(1, 0);
     s.put("same.jsonl", &row("two").to_string());
+    s.counts(2, 0);
     s.c.ok(json!({"op":"checkpoint","label":"queued"}));
     let first = s.sqs("ReceiveMessage", json!({"VisibilityTimeout":5}));
+    s.counts(1, 1);
     let second = s.sqs("ReceiveMessage", json!({}));
+    s.counts(0, 2);
     assert_ne!(
         first["Messages"][0]["MessageId"],
         second["Messages"][0]["MessageId"]
     );
-    s.sqs(
-        "DeleteMessage",
-        json!({"ReceiptHandle":second["Messages"][0]["ReceiptHandle"]}),
+    let handle = &second["Messages"][0]["ReceiptHandle"];
+    assert_eq!(
+        s.sqs("DeleteMessage", json!({"ReceiptHandle":handle})),
+        json!({})
     );
+    s.counts(0, 1);
+    // A replayed receipt must not remove the other version.
+    let replay = json!({"QueueUrl":s.queue,"ReceiptHandle":handle});
+    assert!(
+        s.send("POST", "/", "DeleteMessage", &replay.to_string(), 400)
+            .is_empty()
+    );
+    s.counts(0, 1);
     assert!(s.peek().is_empty());
     assert_eq!(
         s.c.ok(json!({"op":"drain","limit":10}))["next_due"],
@@ -378,13 +408,20 @@ fn queue_visibility_ack_and_snapshot_control_the_actual_ingestion_path() {
     );
     assert_eq!(s.volume(), 0);
     s.c.ok(json!({"op":"advance","to":"2026-03-01T00:00:05Z"}));
+    s.counts(0, 0);
     assert_eq!(s.volume(), 1);
     assert_eq!(s.search(json!(["one", "two"]))[0]["id"], "one");
     s.c.ok(json!({"op":"restore","label":"queued"}));
     assert_eq!(s.volume(), 0);
-    assert_eq!(s.peek().len(), 2);
+    s.counts(2, 0);
+    let restored = s.peek();
+    assert_eq!(restored.len(), 2);
+    assert_eq!(restored[0]["MessageId"], first["Messages"][0]["MessageId"]);
+    assert_eq!(restored[1]["MessageId"], second["Messages"][0]["MessageId"]);
     s.drain(2);
+    s.counts(0, 0);
     assert_eq!(s.volume(), 2);
+    assert_eq!(s.search(json!(["one", "two"])).len(), 2);
     s.c.ok(json!({"op":"reset","revision":"synthetic-1"}));
     assert!(s.peek().is_empty());
     s.send("GET", "/source-bucket/same.jsonl", "", "", 404);
@@ -497,3 +534,5 @@ fn same_database_isolates_buckets_messages_and_capabilities_across_scopes() {
 
 #[path = "s3/delivery.rs"]
 mod delivery;
+#[path = "s3/parity_40.rs"]
+mod parity_40;

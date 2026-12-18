@@ -47,16 +47,17 @@ pub(super) fn published(state: &State) -> impl Iterator<Item = &Value> {
     }))
 }
 
-pub(super) struct Event<'a> {
+pub(crate) struct Event<'a> {
     pub report: &'a Value,
     pub at: Instant,
     pub amended: bool,
+    pub revision: usize,
     pub ignored: bool,
     pub body: &'a Value,
     pub reverted: bool,
 }
 
-pub(super) fn history(state: &State) -> Result<Vec<Event<'_>>> {
+pub(crate) fn history(state: &State) -> Result<Vec<Event<'_>>> {
     let mut masks = Vec::new();
     for record in backfills::records(state) {
         let doc = &record["doc"];
@@ -92,6 +93,7 @@ pub(super) fn history(state: &State) -> Result<Vec<Event<'_>>> {
             report,
             at,
             amended: amendment.is_some(),
+            revision: revisions.len(),
             ignored,
             body,
             reverted,

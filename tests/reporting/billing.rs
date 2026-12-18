@@ -49,7 +49,8 @@ fn scoped_draw_and_ineligible_arrears_match_day_ten_journal() {
     assert_eq!(invoice["total"], "50.00");
     let at = "2026-04-04T00:00:00Z";
     advance(&s, at);
-    for (name, n) in [("prepaid", 40), ("cash", 90)] {
+    // Retry both events with their original keys before the grace window ends.
+    for (name, n) in [("prepaid", 40), ("cash", 90)].repeat(2) {
         assert_eq!(
             ok(
                 &s,
@@ -66,6 +67,7 @@ fn scoped_draw_and_ineligible_arrears_match_day_ten_journal() {
         60
     );
     let ledger = s.get(&format!("{c}/credits/ledger?currency=USD"));
+    assert_eq!(ledger["data"].as_array().unwrap().len(), 2);
     let debit = &ledger["data"][0];
     assert_eq!(debit["entry_type"], "decrement");
     assert_eq!(debit["entry_status"], "committed");
@@ -91,10 +93,10 @@ fn scoped_draw_and_ineligible_arrears_match_day_ten_journal() {
         "service":{"kind":"prepaid","basis":debit["credit_block"]["per_unit_cost_basis"],"units":purchase["amount"].to_string(),
            "draws":{"2026-04-04":debit["amount"].to_string()},"expiry":"2026-04-30"},
         "bills":[{"net":invoice["total"],"invoice_date":"2026-04-01"}]});
-    let arrears = json!({"id":"cash","start":"2026-04-01","end":"2026-05-01","currency":"USD",
+    let mut arrears = json!({"id":"cash","start":"2026-04-01","end":"2026-05-01","currency":"USD",
         "dimensions":{"customer":customer,"price":charge["price_id"],"metric":id(&charge["price"]["billable_metric"])},
         "service":{"kind":"usage","days":{"2026-04-04":charge["total"]}}});
-    for (source, line) in [(id(debit), credit), ("costs", arrears)] {
+    for (source, line) in [(id(debit), credit), ("costs", arrears.clone())] {
         assert_eq!(
             report_action(&s, json!({"kind":"record","source":source,"line":line}))["recorded"],
             true
@@ -122,6 +124,85 @@ fn scoped_draw_and_ineligible_arrears_match_day_ten_journal() {
             .iter()
             .any(|r| r["plan"] == sub["plan"]["id"] && r["amount"] == "300.00")
     );
+    advance(&s, "2026-04-30T00:00:00Z");
+    assert_eq!(
+        s.get(&format!("{c}/credits/balance?currency=USD"))["balance"],
+        0
+    );
+    // The close checklist and recognition guide disagree. Track both days.
+    let daily = run(&s, "2026-04-01", "2026-05-01", false, &[]);
+    let rows = daily["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 30);
+    assert_eq!(rows[3]["date"], "2026-04-04");
+    assert_eq!(rows[3]["recognized"], "120.00");
+    assert_eq!(rows[29]["date"], "2026-04-30");
+    assert_eq!(rows[29]["recognized"], "10.00");
+    assert_eq!(
+        daily["totals"],
+        json!({"billed":"350.00","recognized":"410.00","deferred":"30.00","unbilled":"90.00"})
+    );
+    advance(&s, "2026-05-02T00:00:00Z");
+    let bills = s.get("/invoices");
+    let (renewal, cash) = bills["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|bill| {
+            bill["line_items"]
+                .as_array()?
+                .iter()
+                .find(|line| line["price"]["id"] == charge["price_id"])
+                .map(|line| (bill, line))
+        })
+        .unwrap();
+    assert_eq!(renewal["status"], "issued");
+    assert_eq!(cash["amount"], "90.00");
+    arrears["dimensions"]["invoice"] = renewal["id"].clone();
+    let issued: runtime::Instant = renewal["invoice_date"].as_str().unwrap().parse().unwrap();
+    arrears["bills"] = json!([{"net":cash["amount"],"invoice_date":issued.date_naive()}]);
+    let issue = || {
+        report_action(
+            &s,
+            json!({"kind":"record","source":"issued-arrears","line":arrears}),
+        )
+    };
+    assert_eq!(issue(), json!({"recorded":true}));
+    assert_eq!(issue(), json!({"recorded":false}));
+    let axes = [Axis::Invoice, Axis::Metric, Axis::Block];
+    let daily = run(&s, "2026-04-01", "2026-05-02", false, &axes);
+    let monthly = run(&s, "2026-04-01", "2026-05-02", true, &axes);
+    assert_eq!(daily["totals"], monthly["totals"]);
+    assert_eq!(
+        monthly["totals"],
+        json!({"billed":"440.00","recognized":"440.00","deferred":"0.00","unbilled":"0.00"})
+    );
+    for report in [daily, monthly] {
+        let accrual = report["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["source"] == "costs")
+            .unwrap();
+        assert_eq!(accrual["dimensions"]["invoice"], renewal["id"]);
+        assert_eq!(accrual["date"], "2026-04-04");
+        let rows = report["rows"].as_array().unwrap();
+        let expiry = rows
+            .iter()
+            .find(|r| {
+                r["date"] == "2026-05-01" && r["dimensions"]["block"] == debit["credit_block"]["id"]
+            })
+            .unwrap();
+        assert_eq!(expiry["recognized"], "30.00");
+        assert_eq!(expiry["deferred_change"], "-30.00");
+        let usage = rows
+            .iter()
+            .filter(|r| r["dimensions"]["invoice"] == renewal["id"])
+            .collect::<Vec<_>>();
+        assert_eq!(usage.len(), 2);
+        assert_eq!(usage[0]["recognized"], "90.00");
+        assert_eq!(usage[1]["billed"], "90.00");
+        assert_eq!(usage[1]["unbilled_change"], "-90.00");
+    }
 }
 
 #[test]
@@ -508,7 +589,9 @@ fn paid_march_cancellation_across_london_dst() {
 
 #[test]
 fn correction_after_two_closes_posts_once_on_june_first() {
-    let s = Server::open(None);
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("two-closes.sqlite");
+    let s = Server::open(Some(&db));
     advance(&s, "2026-06-01T00:00:00Z");
     post(&s, "base", fixed()).unwrap();
     let closed = run(&s, "2026-04-01", "2026-06-01", false, &[Axis::Invoice]);
@@ -522,17 +605,47 @@ fn correction_after_two_closes_posts_once_on_june_first() {
     }
     let mut f = fixed();
     f["notes"] = json!([{"id":"note","net":"12","date":"2026-04-30"}]);
-    assert!(post(&s, "new", f.clone()).unwrap());
-    assert!(!post(&s, "new", f).unwrap());
+    let write = |s: &Server, source: &str, line: &Value| {
+        report_action(s, json!({"kind":"record","source":source,"line":line}))
+    };
+    assert_eq!(write(&s, "new", &f)["recorded"], true);
+    assert_eq!(write(&s, "new", &f)["recorded"], false);
+    drop(s);
+    let s = Server::open(Some(&db));
+    assert_eq!(write(&s, "new", &f)["recorded"], false);
     assert_eq!(
         closed,
         run(&s, "2026-04-01", "2026-06-01", false, &[Axis::Invoice])
     );
     let r = run(&s, "2026-06-01", "2026-06-02", false, &[Axis::CreditNote]);
     assert_eq!(r["events"].as_array().unwrap().len(), 1);
+    assert_eq!(r["events"][0]["date"], "2026-06-01");
+    assert_eq!(r["events"][0]["catch_up"], true);
+    assert_eq!(r["events"][0]["credit_note"], "note");
     assert_eq!(
         r["totals"],
         json!({"recognized":"-12.00","billed":"-12.00","deferred":"0.00","unbilled":"0.00"})
+    );
+    // Local policy keeps prior catch-ups in place. Only the new difference
+    // lands in April, even though the same revision source can be retried.
+    let history = report_action(
+        &s,
+        json!({"kind":"lock","month":"2026-04-01","status":"open","key":common::KEY}),
+    );
+    assert_eq!(history[4]["first_open"], "2026-04-01");
+    f["notes"][0]["net"] = json!("15");
+    assert_eq!(write(&s, "reopened", &f)["recorded"], true);
+    assert_eq!(write(&s, "reopened", &f)["recorded"], false);
+    let april = run(&s, "2026-04-01", "2026-05-01", true, &[]);
+    assert_eq!(april["totals"]["recognized"], "297.00");
+    assert_eq!(april["totals"]["billed"], "297.00");
+    assert_eq!(
+        run(&s, "2026-06-01", "2026-06-02", false, &[Axis::CreditNote]),
+        r
+    );
+    assert_eq!(
+        run(&s, "2026-04-01", "2026-06-02", true, &[])["totals"]["recognized"],
+        "285.00"
     );
 }
 

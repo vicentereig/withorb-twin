@@ -211,6 +211,19 @@ fn one_off_precision_rounds_after_allocating_amount_discount() {
     assert_eq!(issued["amount_due"], "0.99");
 }
 
+// The exact problem and inline completion are twin policies. Compare the
+// entire persisted invoice, including metadata and artifact references.
+fn rejected_invoice(s: &Server, method: &str, url: &str, body: Value, before: &Value) {
+    let reply = s.call(method, url, body, &[], 400);
+    assert_eq!(
+        reply.body,
+        json!({"status":400,"title":"Invalid invoice operation",
+        "detail":"Invalid invoice operation",
+        "type":"https://docs.withorb.com/reference/error-responses#400-constraint-violation"})
+    );
+    assert_eq!(s.get(&path(before)), *before);
+}
+
 #[test]
 fn manual_one_off_total_line_delete_issue_summary_and_artifacts() {
     let s = Server::open(None);
@@ -220,39 +233,180 @@ fn manual_one_off_total_line_delete_issue_summary_and_artifacts() {
     bad(&s, "/invoices", body.clone());
     body["due_date"] = Value::Null;
     let inv = s.post("/invoices", body);
+    assert_eq!(inv["invoice_number"], "TEST-000001");
     assert_eq!(inv["total"], "12.00");
     let p = path(&inv);
-    let add = json!({"name":"Extra","invoice_id":id(&inv),"quantity":2,"amount":"3","start_date":"2026-02-01","end_date":"2026-02-28"});
+    assert_eq!(s.get(&p), inv);
+    let add = json!({"name":"Extra","invoice_id":id(&inv),"quantity":2,"amount":"3","start_date":"2026-03-01","end_date":"2026-04-01"});
     let line = s.post("/invoice_line_items", add.clone());
     assert_eq!(line["amount"], "3.00");
-    assert_eq!(s.get(&p)["total"], "15.00");
-    s.delete(&format!("{p}/invoice_line_items/{}", id(&line)));
-    assert_eq!(s.get(&p)["total"], "12.00");
+    let edited = s.get(&p);
+    assert_eq!(edited["line_items"][1], line);
+    assert_eq!(edited["total"], "15.00");
+    let remove = format!("{p}/invoice_line_items/{}", id(&line));
+    let (status, _, bytes) = common::request_bytes(
+        &s.base,
+        &remove,
+        common::Options {
+            method: "DELETE",
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(status, 204);
+    assert!(bytes.is_empty());
+    assert_eq!(s.get(&p), inv);
+    let date = s
+        .call("PUT", &p, json!({"invoice_date":"2026-03-02"}), &[], 200)
+        .body;
+    assert_eq!(s.get(&p), date);
+    assert_eq!(date["invoice_date"], "2026-03-02T00:00:00Z");
+    assert_eq!(date["total"], "12.00");
+    let regen = format!("{p}/regenerate_invoice_pdf");
+    rejected_invoice(&s, "POST", &regen, Value::Null, &date);
+    advance(&s, "2026-03-02T00:00:01Z");
     let action = format!("/invoices/summary/{}/issue", id(&inv));
     let summary = ok(&s, &action, json!({"synchronous":true}));
+    let issued = s.get(&p);
     assert_eq!(summary["status"], "issued");
-    assert_eq!(summary["due_date"], "2026-03-30T00:00:00Z");
+    assert_eq!(summary["due_date"], "2026-03-31T00:00:00Z");
+    assert_eq!(summary["issued_at"], "2026-03-02T00:00:01Z");
+    let mut expected = issued.clone();
     for k in [
         "line_items",
         "subtotal",
         "discount",
+        "discounts",
         "minimum",
+        "minimum_amount",
         "maximum",
+        "maximum_amount",
         "hidden_line_item_count",
     ] {
-        assert!(summary.get(k).is_none())
+        assert!(expected.as_object_mut().unwrap().remove(k).is_some());
     }
-    assert_eq!(s.get("/invoices/summary")["data"][0], summary);
-    bad(&s, &action, Value::Null);
-    bad(&s, "/invoice_line_items", add);
-    s.call("PUT", &p, json!({"net_terms":5}), &[], 400);
-    s.call("PUT", &p, json!({"metadata":{"a":"b"}}), &[], 200);
-    let new = ok(&s, &format!("{p}/reset_hosted_invoice_url"), Value::Null);
-    assert_ne!(new["hosted_invoice_url"], summary["hosted_invoice_url"]);
-    let pdf = ok(&s, &format!("{p}/regenerate_invoice_pdf"), Value::Null);
-    assert_ne!(pdf["invoice_pdf"], summary["invoice_pdf"]);
-    assert_eq!(pdf["metadata"]["a"], "b");
-    assert_eq!(pdf["issued_at"], summary["issued_at"]);
+    assert_eq!(summary, expected);
+    assert_eq!(s.get("/invoices/summary")["data"], json!([summary]));
+    rejected_invoice(&s, "POST", &action, Value::Null, &issued);
+    rejected_invoice(&s, "POST", "/invoice_line_items", add, &issued);
+    rejected_invoice(
+        &s,
+        "PUT",
+        &p,
+        json!({"net_terms":5,"metadata":{"leak":"none"}}),
+        &issued,
+    );
+
+    let mut expected = issued.clone();
+    for (patch, metadata) in [
+        (json!({"a":"b","c":"d"}), json!({"a":"b","c":"d"})),
+        (json!({"a":null}), json!({"c":"d"})),
+        (Value::Null, json!({})),
+    ] {
+        expected["metadata"] = metadata;
+        assert_eq!(
+            s.call("PUT", &p, json!({"metadata":patch}), &[], 200).body,
+            expected
+        );
+        assert_eq!(s.get(&p), expected);
+    }
+
+    let stored = |kind: &str| {
+        s.runtime()
+            .read(|state| Ok(state.resources[&format!("invoice.{kind}.{}", id(&inv))].clone()))
+            .unwrap()
+    };
+    assert_eq!(stored("link")["url"], issued["hosted_invoice_url"]);
+    let reset = format!("{p}/reset_hosted_invoice_url");
+    let key = [("Idempotency-Key", "rotate")];
+    let new = s.call("POST", &reset, Value::Null, &key, 200).body;
+    assert_ne!(new["hosted_invoice_url"], issued["hosted_invoice_url"]);
+    assert!(new["hosted_invoice_url"].is_string());
+    expected["hosted_invoice_url"] = new["hosted_invoice_url"].clone();
+    assert_eq!(new, expected);
+    assert_eq!(s.get(&p), expected);
+    assert_eq!(stored("link")["url"], new["hosted_invoice_url"]);
+    let replay = s.call("POST", &reset, Value::Null, &key, 200);
+    assert_eq!(replay.headers["idempotent-replayed"], "true");
+    assert_eq!(replay.body, new);
+    assert_eq!(s.get(&p), expected);
+    let pdf = ok(&s, &regen, Value::Null);
+    assert_ne!(pdf["invoice_pdf"], issued["invoice_pdf"]);
+    assert!(pdf["invoice_pdf"].is_string());
+    expected["invoice_pdf"] = pdf["invoice_pdf"].clone();
+    assert_eq!(pdf, expected);
+    assert_eq!(s.get(&p), expected);
+    assert_eq!(stored("pdfs"), json!([issued["invoice_pdf"]]));
+    assert_eq!(stored("original"), issued);
+
+    // A finalized invoice lacking a PDF cannot be created through the local
+    // public API. Remove only its current reference for this negative probe.
+    s.runtime()
+        .transaction(|state| {
+            state
+                .resources
+                .get_mut(&format!("customer.invoice.{}", id(&inv)))
+                .unwrap()["invoice_pdf"] = Value::Null;
+            Ok(())
+        })
+        .unwrap();
+    expected["invoice_pdf"] = Value::Null;
+    assert_eq!(s.get(&p), expected);
+    rejected_invoice(&s, "POST", &regen, Value::Null, &expected);
+    assert_eq!(stored("pdfs"), json!([issued["invoice_pdf"]]));
+}
+
+// INVOICES-07. The private link record models Invoice.hosted_invoice_url
+// expiry. The synthetic URL cannot establish hosted access or invalidation.
+#[test]
+fn invoice_link_replay_cannot_reactivate_a_superseded_url() {
+    let s = Server::open(None);
+    s.customer("a");
+    let mut body = one(&s);
+    body["will_auto_issue"] = json!(true);
+    body["net_terms"] = json!(51);
+    let issued = s.post("/invoices", body);
+    let p = path(&issued);
+    let reset = format!("{p}/reset_hosted_invoice_url");
+    let rotate = |key: &str| {
+        s.call(
+            "POST",
+            &reset,
+            Value::Null,
+            &[("Idempotency-Key", key)],
+            200,
+        )
+    };
+    let check = |current: &Value, expiry: &str| {
+        let url = &current["hosted_invoice_url"];
+        assert!(url.is_string());
+        let mut expected = issued.clone();
+        expected["hosted_invoice_url"] = url.clone();
+        assert_eq!(*current, expected);
+        assert_eq!(s.get(&p), expected);
+        let link = s
+            .runtime()
+            .read(|state| Ok(state.resources[&format!("invoice.link.{}", id(&issued))].clone()))
+            .unwrap();
+        assert_eq!(link, json!({"url":url,"expires_at":expiry}));
+    };
+    assert_eq!(issued["status"], "issued");
+    assert_eq!(issued["due_date"], "2026-04-20T00:00:00Z");
+    // At issue, due date + 30 days wins. In April, generation + 60 wins.
+    check(&issued, "2026-05-20T00:00:00Z");
+    advance(&s, END);
+    let first = rotate("first").body;
+    assert_ne!(first["hosted_invoice_url"], issued["hosted_invoice_url"]);
+    check(&first, "2026-05-31T00:00:00Z");
+    advance(&s, "2026-04-01T00:01:00Z");
+    let second = rotate("second").body;
+    assert_ne!(second["hosted_invoice_url"], issued["hosted_invoice_url"]);
+    assert_ne!(second["hosted_invoice_url"], first["hosted_invoice_url"]);
+    check(&second, "2026-05-31T00:01:00Z");
+    let replay = rotate("first");
+    assert_eq!(replay.headers["idempotent-replayed"], "true");
+    assert_eq!(replay.body, first);
+    check(&second, "2026-05-31T00:01:00Z");
 }
 
 #[test]
@@ -268,8 +422,42 @@ fn backdate_only_replaces_unpaid_and_rejects_paid_atomically() {
     assert_eq!(feb["total"], "57.00");
     let cancel = format!("/subscriptions/{}/cancel", id(&subscription));
     let mut body = json!({"cancel_option":"requested_date","cancellation_date":"2026-02-01","allow_invoice_credit_or_void":false});
-    bad(&s, &cancel, body.clone());
-    assert_eq!(s.get("/invoices"), invoices);
+    let url = format!("/subscriptions/{}", id(&subscription));
+    let customer = format!("/customers/{}", id(&feb["customer"]));
+    let cash = format!("{customer}/balance_transactions");
+    let reject = |request: &Value| {
+        let before = [
+            &url,
+            &customer,
+            &cash,
+            "/invoices",
+            "/invoices?status=void",
+            "/invoices?status=draft",
+            "/credit_notes",
+            &path(feb),
+        ]
+        .map(|p| (p.to_string(), s.get(p)));
+        let reply = s.call("POST", &cancel, request.clone(), &[], 400);
+        assert_eq!(
+            reply.body,
+            json!({"status":400,"title":"Invalid request","detail":"Invalid request",
+            "type":"https://docs.withorb.com/reference/error-responses#400-request-validation-errors",
+            "validation_errors":["Invalid or missing billing"]})
+        );
+        for (p, value) in before {
+            assert_eq!(s.get(&p), value, "{p}");
+        }
+    };
+    assert_eq!(s.get(&path(feb)), *feb);
+    let mut amounts = feb["line_items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["amount"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    amounts.sort();
+    assert_eq!(amounts, ["17.00", "40.00"]);
+    reject(&body);
     snapshot(&s, "checkpoint");
     body["allow_invoice_credit_or_void"] = json!(true);
     let changes = s.call("POST", &cancel, body.clone(), ALL, 200).body;
@@ -278,9 +466,12 @@ fn backdate_only_replaces_unpaid_and_rejects_paid_atomically() {
         feb["id"]
     );
     assert_eq!(s.get(&path(feb))["status"], "void");
+    assert_eq!(s.get(&url)["status"], "ended");
+    assert_eq!(s.get(&url)["end_date"], "2026-02-01T00:00:00Z");
     let next = s.get("/invoices");
     assert_eq!(rows(&next).len(), 2);
     let new = &next["data"][0];
+    assert_eq!(s.get(&path(new)), *new);
     assert_ne!(new["id"], feb["id"]);
     assert_eq!(new["total"], "17.00");
     assert_eq!(new["line_items"].as_array().unwrap().len(), 1);
@@ -300,17 +491,7 @@ fn backdate_only_replaces_unpaid_and_rejects_paid_atomically() {
                 .unwrap();
         }
         assert_eq!(s.get(&path(feb))["status"], "paid");
-        let before = s.get("/invoices");
-        let url = format!("/subscriptions/{}", id(&subscription));
-        let terms = s.get(&url);
-        let cash = format!("/customers/{}/balance_transactions", id(&feb["customer"]));
-        let history = s.get(&cash);
-        bad(&s, &cancel, body.clone());
-        assert_eq!(s.get("/invoices"), before);
-        assert_eq!(s.get(&url), terms);
-        assert_eq!(s.get(&cash), history);
-        assert!(rows(&s.get("/credit_notes")).is_empty());
-        assert!(rows(&s.get("/invoices?status=void")).is_empty());
+        reject(&body);
     }
 }
 
@@ -327,12 +508,27 @@ fn incremental_threshold_high_water_and_grace_survive_restart() {
     let url = format!("/subscriptions/{}", id(&sub));
     report(&s, "a", START, 520);
     let partial = s.get("/invoices");
+    assert_eq!(rows(&partial).len(), 1);
+    let first = &partial["data"][0];
+    assert_eq!(s.get(&path(first)), *first);
     assert_eq!(partial["data"][0]["total"], "520.00");
     assert_eq!(partial["data"][0]["invoice_source"], "partial");
     advance(&s, "2026-03-15T00:00:00Z");
     s.call("PUT", &url, json!({"invoicing_threshold":"130"}), &[], 200);
+    assert_eq!(s.get("/invoices"), partial);
+    assert_eq!(s.get(&path(first)), *first);
     report(&s, "b", "2026-03-15T00:00:00Z", 130);
-    assert_eq!(s.get("/invoices")["data"][0]["total"], "130.00");
+    let partials = s.get("/invoices");
+    assert_eq!(rows(&partials).len(), 2);
+    let second = &partials["data"][0];
+    assert_eq!(s.get(&path(second)), *second);
+    assert_eq!(second["invoice_source"], "partial");
+    assert_eq!(second["subtotal"], "650.00");
+    assert_eq!(
+        second["line_items"][0]["partially_invoiced_amount"],
+        "520.00"
+    );
+    assert_eq!(second["total"], "130.00");
     s.call(
         "PUT",
         &url,
@@ -340,28 +536,44 @@ fn incremental_threshold_high_water_and_grace_survive_restart() {
         &[],
         200,
     );
+    assert_eq!(s.get("/invoices"), partials);
+    for doc in [first, second] {
+        assert_eq!(s.get(&path(doc)), *doc);
+    }
     advance(&s, END);
     let draft = s.get("/invoices?status=draft")["data"][0].clone();
+    assert_eq!(s.get(&path(&draft)), draft);
     assert_eq!(draft["total"], "0.00");
+    assert_eq!(draft["will_auto_issue"], false);
+    assert_eq!(draft["eligible_to_issue_at"], "2026-04-01T12:00:00Z");
     advance(&s, "2026-04-01T11:00:00Z");
     report(&s, "c", "2026-03-31T23:59:59Z", 150);
     let p = path(&draft);
-    assert_eq!(s.get(&p)["total"], "150.00");
+    let late = s.get(&p);
+    assert_eq!(late["total"], "150.00");
+    assert_eq!(late["line_items"][0]["partially_invoiced_amount"], "650.00");
+    assert_eq!(s.get("/invoices"), partials);
     advance(&s, "2026-04-01T11:59:00Z");
     let issue = format!("{p}/issue");
-    bad(&s, &issue, Value::Null);
+    rejected_invoice(&s, "POST", &issue, Value::Null, &late);
     drop(s);
     let s = Server::configured(Some(&db), cfg);
+    assert_eq!(s.get(&p), late);
     advance(&s, READY);
-    bad(&s, &issue, json!({"synchronous":true}));
+    rejected_invoice(&s, "POST", &issue, json!({"synchronous":true}), &late);
     let doc = ok(&s, &issue, Value::Null);
     assert_eq!(doc["status"], "issued");
+    assert_eq!(doc["line_items"].as_array().unwrap().len(), 1);
     assert_eq!(doc["line_items"][0]["partially_invoiced_amount"], "650.00");
+    assert_eq!(doc["line_items"][0]["amount"], "150.00");
     assert_eq!(doc["subtotal"], "800.00");
     assert_eq!(doc["total"], "150.00");
-    bad(&s, &issue, Value::Null);
-    assert_eq!(rows(&s.get("/invoices")).len(), 3);
+    assert_eq!(doc["amount_due"], "150.00");
     assert_eq!(s.get(&p), doc);
+    assert_eq!(doc["issued_at"], READY);
+    rejected_invoice(&s, "POST", &issue, Value::Null, &doc);
+    assert_eq!(s.get("/invoices")["data"], json!([doc, second, first]));
+    assert!(rows(&s.get("/invoices?status=draft")).is_empty());
 }
 
 #[test]
@@ -515,6 +727,7 @@ fn t4_discount_minimum_and_prepaid_order_plus_fixed_exception() {
             advance(&s, READY);
         }
         let doc = s.get("/invoices")["data"][0].clone();
+        assert_eq!(s.get(&path(&doc)), doc);
         let line = &doc["line_items"][0];
         assert_eq!(
             line["adjustments"][0]["adjustment_type"],
@@ -906,4 +1119,107 @@ fn automatic_failure_retains_draft_then_retries_on_repair() {
     assert_eq!(fixed["issue_failed_at"], failed["issue_failed_at"]);
     assert_eq!(fixed["status"], "issued");
     assert_eq!(fixed["amount_due"], "12.00");
+}
+
+// INVOICES-03/04. March 9 midnight in Los Angeles is already in daylight time.
+// Create in reverse order so a creation-time cursor cannot satisfy the test.
+#[test]
+fn draft_cursor_and_customer_local_midnight_freeze() {
+    let s = Server::open(None);
+    let buyer = s.post(
+        "/customers",
+        json!({"external_customer_id":"a","email":"a@example.invalid",
+        "name":"Ada","currency":"USD","timezone":"America/Los_Angeles","auto_collection":false,
+        "billing_address":{"city":"First","country":"US"}}),
+    );
+    let seller = s.post(
+        "/account/billing_entities",
+        json!({"name":"Issuer","legal_name":"Before",
+        "address":{"country":"US","line1":"Street"},"invoice_settings":{"memo":"First"}}),
+    );
+    let mut body = one(&s);
+    body["billing_entity_id"] = seller["id"].clone();
+    body["invoice_date"] = json!("2026-03-10");
+    let later = s.post("/invoices", body.clone());
+    assert_eq!(s.get(&path(&later)), later);
+    body["invoice_date"] = json!("2026-03-09");
+    body["will_auto_issue"] = json!(true);
+    let early = s.post("/invoices", body);
+    let p = path(&early);
+    assert_eq!(s.get(&p), early);
+    assert_eq!(early["scheduled_issue_at"], "2026-03-09T07:00:00Z");
+    assert_eq!(early["invoice_number"], "TEST-000002");
+    let list = "/invoices?status=draft&limit=1";
+    let page = s.get(list);
+    assert_eq!(page["data"], json!([later]));
+    assert_eq!(page["pagination_metadata"]["has_more"], true);
+    let token = page["pagination_metadata"]["next_cursor"].as_str().unwrap();
+    let next = s.get(&format!("{list}&cursor={token}"));
+    assert_eq!(next["data"], json!([early]));
+    assert_eq!(
+        next["pagination_metadata"],
+        json!({"has_more":false,"next_cursor":null})
+    );
+    advance(&s, "2026-03-09T06:59:59Z");
+    assert!(rows(&s.get("/invoices")).is_empty());
+    assert_eq!(s.get(&p), early);
+    advance(&s, "2026-03-09T07:00:00Z");
+    let issued = s.get(&p);
+    assert_eq!(issued["status"], "issued");
+    assert_eq!(issued["invoice_number"], early["invoice_number"]);
+    assert_eq!(issued["issued_at"], early["scheduled_issue_at"]);
+    assert_eq!(issued["billing_entity_id"], seller["id"]);
+    assert_eq!(issued["memo"], "First");
+    assert_eq!(issued["billing_address"]["city"], "First");
+    assert_eq!(s.get("/invoices")["data"], json!([issued]));
+    s.call(
+        "PUT",
+        &format!("/customers/{}", id(&buyer)),
+        json!({"billing_address":{"city":"Second","country":"US"}}),
+        &[],
+        200,
+    );
+    assert_eq!(s.get(&p), issued);
+    assert_eq!(s.get(&path(&later))["billing_address"]["city"], "Second");
+    s.call(
+        "PUT",
+        &format!("/account/billing_entities/{}", id(&seller)),
+        json!({"legal_name":"After","invoice_settings":{"memo":"Second"}}),
+        &[],
+        200,
+    );
+    assert_eq!(s.get(&p), issued);
+    assert_eq!(s.get(&path(&later))["memo"], "Second");
+    let frozen = s
+        .runtime()
+        .read(|state| Ok(state.resources[&format!("invoice.seller.{}", id(&issued))].clone()))
+        .unwrap();
+    assert_eq!(frozen, seller);
+}
+
+// INVOICES-04. Equality, the buffer and the first async reply need hosted
+// observations. A private 60-second buffer isolates the local boundary.
+#[test]
+fn manual_usage_eligibility_includes_exact_buffer_deadline() {
+    let s = Server::configured(
+        None,
+        json!({"providers":{"invoices":{"buffer_seconds":60}}}),
+    );
+    s.customer("a");
+    let mut body = plan(&s, json!([usage(&s)]), json!([]));
+    body["auto_issuance"] = json!(false);
+    s.post("/subscriptions", body);
+    report(&s, "usage", START, 1);
+    advance(&s, "2026-04-01T12:00:59Z");
+    let draft = &s.get("/invoices?status=draft")["data"][0];
+    let deadline = "2026-04-01T12:01:00Z";
+    assert_eq!(draft["eligible_to_issue_at"], deadline);
+    let issue = format!("{}/issue", path(draft));
+    rejected_invoice(&s, "POST", &issue, Value::Null, draft);
+    advance(&s, deadline);
+    let issued = ok(&s, &issue, Value::Null);
+    assert_eq!(issued["issued_at"], deadline);
+    assert_eq!(issued["status"], "issued");
+    assert_eq!(issued["total"], "1.00");
+    assert_eq!(s.get(&path(draft)), issued);
 }

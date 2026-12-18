@@ -5,6 +5,7 @@ use control::Client;
 use receiver::Recorder;
 use std::cell::RefCell;
 use std::path::Path;
+use vcr::strict;
 
 const END: &str = "2026-04-01T00:00:00Z";
 const READY: &str = "2026-04-01T12:00:01Z";
@@ -38,6 +39,7 @@ impl Trace {
 }
 
 struct Run {
+    scenario: String,
     c: Client,
     at: &'static str,
     trace: Trace,
@@ -69,6 +71,10 @@ impl Run {
         );
         assert_eq!(ready["fingerprint"], fingerprint);
         let s = Self {
+            scenario: match run {
+                "east" | "west" => format!("T1-{run}"),
+                name => name.to_owned(),
+            },
             c,
             at,
             trace: Trace::default(),
@@ -139,7 +145,15 @@ impl Run {
                 ..Default::default()
             },
         );
-        assert_eq!(reply.status, status, "{} at {}", op, self.at);
+        assert_eq!(
+            reply.status,
+            status,
+            "{} step {} {} at {}",
+            self.scenario,
+            self.trace.0.borrow().len() + 1,
+            op,
+            self.at
+        );
         let mut normalized = reply.body.clone();
         if op == "create-webhook-endpoint" {
             assert!(
@@ -154,6 +168,18 @@ impl Run {
         self.trace
             .push(op, self.at, json!([status, normalized, replay]));
         reply
+    }
+    // Give the first changed field and its trace position without printing
+    // invoice links, credentials, or entire customer records on failure.
+    fn readback(&self, expected: &Value, actual: &Value) {
+        strict::compare(
+            &self.scenario,
+            self.trace.0.borrow().len(),
+            self.at,
+            expected,
+            actual,
+        )
+        .unwrap();
     }
     fn get(&self, path: &str) -> Value {
         self.call("GET", path, Value::Null, &[], 200).body
@@ -215,10 +241,14 @@ impl Run {
         );
     }
     fn usage(&self, sub: &str) -> Value {
+        self.usage_between(sub, START, END)
+    }
+    fn usage_between(&self, sub: &str, start: &str, end: &str) -> Value {
         let data = self.get(&format!(
-            "{sub}/usage?timeframe_start={START}&timeframe_end={END}"
+            "{sub}/usage?timeframe_start={start}&timeframe_end={end}"
         ));
         assert_eq!(rows(&data).len(), 1);
+        assert_eq!(data["data"][0]["usage"].as_array().unwrap().len(), 1);
         data["data"][0]["usage"][0]["quantity"].clone()
     }
     fn search(&self, ids: Value) -> Value {
@@ -287,22 +317,40 @@ fn t1(db: &Path, marker: &str) -> Vec<Value> {
         p["tiered_config"] = json!({"tiers":[{"first_unit":0,"last_unit":10000,"unit_amount":"0.001"},
             {"first_unit":10000,"last_unit":100000,"unit_amount":"0.0008"},{"first_unit":100000,"last_unit":null,"unit_amount":"0.0005"}]});
         let sub = s.subscribe(json!([{"price":p}]), false);
-        for row in [
-            event("a", split),
-            event("a", split),
-            event("b", 150000 - split),
-        ] {
-            s.report(json!([row]));
-        }
+        // HTTP replay, a different payload under the same key, and row-level
+        // deduplication are three independent paths through ingestion.
+        let upload = [("Idempotency-Key", "upload")];
+        let batch = json!({"events":[event("a", split)]});
+        let first = s.call("POST", "/ingest", batch.clone(), &upload, 200);
+        assert_eq!(first.body["validation_failed"], json!([]));
+        assert!(!first.headers.contains_key("idempotent-replayed"));
+        let retry = s.call("POST", "/ingest", batch, &upload, 200);
+        assert_eq!(retry.headers["idempotent-replayed"], "true");
+        assert_eq!(first.body, retry.body);
+        let rejected = s.call(
+            "POST",
+            "/ingest",
+            json!({"events":[event("conflict", 1)]}),
+            &upload,
+            409,
+        );
+        assert_eq!(rejected.body["title"], "Request key already in use");
+        s.report(json!([event("a", split)]));
+        s.report(json!([event("b", 150000 - split)]));
         s.advance(END);
         assert_eq!(s.usage(&sub), 150000);
-        let found = s.search(json!(["a", "b"]));
+        let found = s.search(json!(["a", "b", "conflict"]));
         assert_eq!(rows(&found).len(), 2);
-        assert_eq!(found["data"][0]["properties"]["units"], split);
+        for (key, units) in [("a", split), ("b", 150000 - split)] {
+            let raw = rows(&found).iter().find(|v| id(v) == key).unwrap();
+            assert_eq!(raw["properties"]["units"], units);
+        }
         let draft = s.get("/invoices?status=draft")["data"][0].clone();
         assert_eq!(draft["status"], "draft");
         let issue = format!("/invoices/{}/issue", id(&draft));
         s.call("POST", &issue, Value::Null, KEY, 400);
+        s.readback(&draft, &s.get(&format!("/invoices/{}", id(&draft))));
+        assert!(rows(&s.get(&format!("{customer}/balance_transactions"))).is_empty());
         s.advance(READY);
         s.ok(
             &format!("{customer}/balance_transactions"),
@@ -316,13 +364,16 @@ fn t1(db: &Path, marker: &str) -> Vec<Value> {
         assert_eq!(bill["currency"], "USD");
         assert_eq!(bill["subtotal"], "107.00");
         assert_eq!(bill["line_items"][0]["quantity"], 150000);
-        assert_eq!(
-            bill["line_items"][0]["sub_line_items"]
-                .as_array()
-                .unwrap()
-                .len(),
-            3
-        );
+        let tiers = bill["line_items"][0]["sub_line_items"].as_array().unwrap();
+        assert_eq!(tiers.len(), 3);
+        for (tier, (units, amount)) in
+            tiers
+                .iter()
+                .zip([(10000, "10.00"), (90000, "72.00"), (50000, "25.00")])
+        {
+            assert_eq!(tier["quantity"], units);
+            assert_eq!(tier["amount"], amount);
+        }
         assert_eq!(bill["line_items"][0]["tax_amounts"][0]["amount"], "8.56");
         assert_eq!(bill["total"], "115.56");
         settled(&s, &customer, &bill);
@@ -415,8 +466,10 @@ fn t5_backdated_refund_rolls_back_before_retry() {
         let headers = [changed, ("Idempotency-Key", "cancel")];
         let history = s.get(&tx);
         let terms = s.get(&sub);
+        assert!(rows(&s.get("/credit_notes")).is_empty());
         let unchanged = || {
-            assert_eq!(s.get(&tx), history);
+            assert!(rows(&s.get("/credit_notes")).is_empty());
+            s.readback(&history, &s.get(&tx));
             assert!(s.invoice() == paid);
             assert!(s.get(&sub) == terms);
             assert_eq!(s.get(&customer)["balance"], "0.00");
@@ -453,6 +506,27 @@ fn t5_backdated_refund_rolls_back_before_retry() {
         let issued = &committed.body["changed_resources"]["created_credit_notes"][0];
         assert_eq!(issued["total"], note["total"]);
         assert_eq!(issued["discounts"], note["discounts"]);
+        let compensated = |s: &Run| {
+            let now = s.invoice();
+            let mut frozen = paid.clone();
+            frozen["credit_notes"] = now["credit_notes"].clone();
+            s.readback(&frozen, &now);
+            assert_eq!(now["credit_notes"].as_array().unwrap().len(), 1);
+            assert_eq!(now["credit_notes"][0]["id"], issued["id"]);
+            let refund = s.get(&format!("/credit_notes/{}", id(issued)));
+            assert_eq!(refund["invoice_id"], paid["id"]);
+            assert_eq!(refund["total"], "21.00");
+            assert_eq!(refund["type"], "refund");
+            s.readback(&json!([refund]), &s.get("/credit_notes")["data"]);
+            let cash = s.get(&tx);
+            assert_eq!(rows(&cash).len(), rows(&history).len() + 1);
+            assert!(&rows(&cash)[1..] == rows(&history));
+            assert_eq!(cash["data"][0]["credit_note"]["id"], issued["id"]);
+            assert_eq!(cash["data"][0]["amount"], "21.00");
+            assert_eq!(s.get(&customer)["balance"], "21.00");
+            assert_eq!(s.get(&sub)["status"], "ended");
+        };
+        compensated(s);
         s.drain();
         let first = receiver.next();
         let payload = first.checked(&secret);
@@ -463,6 +537,7 @@ fn t5_backdated_refund_rolls_back_before_retry() {
         let replay = s.call("POST", &path, body, &headers, 200);
         assert_eq!(replay.headers["idempotent-replayed"], "true");
         assert!(committed.body == replay.body);
+        compensated(s);
         s.advance("2026-03-16T00:00:05Z");
         let retry = receiver.next();
         assert!(first.raw == retry.raw);
@@ -474,18 +549,7 @@ fn t5_backdated_refund_rolls_back_before_retry() {
             json!([first.timestamp, retry.timestamp, payload]),
         );
         receiver.empty();
-        let now = s.invoice();
-        let mut frozen = paid;
-        frozen["credit_notes"] = now["credit_notes"].clone();
-        assert_eq!(now, frozen);
-        assert_eq!(now["credit_notes"].as_array().unwrap().len(), 1);
-        let cash = s.get(&tx);
-        assert_eq!(rows(&cash).len(), rows(&history).len() + 1);
-        assert_eq!(
-            cash["data"][0]["credit_note"]["id"],
-            now["credit_notes"][0]["id"]
-        );
-        assert_eq!(s.get(&customer)["balance"], "21.00");
+        compensated(s);
     });
 }
 
@@ -526,26 +590,50 @@ fn t6_open_and_issued_backfill_history() {
                 }
                 let bf=s.ok("/events/backfills",json!({"external_customer_id":ALIAS,"timeframe_start":START,"timeframe_end":"2026-03-02T00:00:00Z"}));
                 let path = format!("/events/backfills/{}", id(&bf));
+                let raw = || s.search(json!(["original", "replacement"]));
+                let balance = format!("{c}/credits/balance?currency=USD");
+                let ledger_path = format!("{c}/credits/ledger?currency=USD&entry_type=decrement");
+                let deductions = s.get(&ledger_path);
+                assert_eq!(rows(&deductions).len(), 1);
+                assert_eq!(deductions["data"][0]["amount"], 7);
+                let baseline = raw();
+                assert_eq!(rows(&baseline).len(), 1);
+                assert_eq!(id(&baseline["data"][0]), "original");
                 s.ok(
                     &format!("/ingest?backfill_id={}", id(&bf)),
                     json!({"events":[event("replacement",9)]}),
                 );
                 assert_eq!(s.usage(&sub), 7);
+                s.readback(&baseline, &raw());
+                s.readback(&deductions, &s.get(&ledger_path));
+                assert_eq!(s.get(&balance)["balance"], 3);
+                s.readback(&before, &s.get("/invoices"));
                 for (action, status, n) in [("close", "reflected", 9), ("revert", "reverted", 7)] {
                     s.ok(&format!("{path}/{action}"), Value::Null);
                     s.drain();
                     assert_eq!(s.get(&path)["status"], status);
-                    let search = s.search(json!(["original", "replacement"]));
+                    if action == "close" {
+                        let denied = s.call(
+                            "POST",
+                            &format!("/ingest?backfill_id={}", id(&bf)),
+                            json!({"events":[event("late", 12)]}),
+                            &[],
+                            400,
+                        );
+                        assert_eq!(denied.body["title"], "Backfill is closed");
+                    }
+                    let search = s.search(json!(["original", "replacement", "late"]));
                     assert_eq!(rows(&search).len(), 2);
-                    assert_eq!(search["data"][0]["deprecated"], n == 9);
-                    assert_eq!(search["data"][1]["deprecated"], n == 7);
+                    for (key, units) in [("original", 7), ("replacement", 9)] {
+                        let row = rows(&search).iter().find(|r| id(r) == key).unwrap();
+                        assert_eq!(row["properties"]["units"], units);
+                        assert_eq!(row["deprecated"], n != units);
+                    }
                     assert_eq!(s.usage(&sub), n);
-                    let ledger = s.get(&format!(
-                        "{c}/credits/ledger?currency=USD&entry_type=decrement"
-                    ));
+                    let ledger = s.get(&ledger_path);
                     assert_eq!(rows(&ledger).len(), 1);
                     assert_eq!(ledger["data"][0]["amount"], n);
-                    assert!(s.get("/invoices") == before);
+                    s.readback(&before, &s.get("/invoices"));
                     if !issued {
                         let upcoming = s.get(&format!(
                             "/invoices/upcoming?subscription_id={}",
@@ -557,10 +645,7 @@ fn t6_open_and_issued_backfill_history() {
                             format!("{n}.00")
                         );
                     }
-                    assert_eq!(
-                        s.get(&format!("{c}/credits/balance?currency=USD"))["balance"],
-                        10 - n
-                    );
+                    assert_eq!(s.get(&balance)["balance"], 10 - n);
                 }
             },
         );
@@ -595,6 +680,11 @@ fn onboarding_late_metric_mixed_terms_and_separate_pools() {
         s.advance("2026-03-01T01:00:00Z");
         let raw = s.search(json!(["eligible", "excluded"]));
         assert_eq!(rows(&raw).len(), 2);
+        for (key, name, units) in [("eligible", "calls", 7), ("excluded", "other", 42)] {
+            let row = rows(&raw).iter().find(|row| id(row) == key).unwrap();
+            assert_eq!(row["event_name"], name);
+            assert_eq!(row["properties"]["units"], units);
+        }
         let price = s.price("calls");
         let mut eval = vec![];
         for mut p in [price.clone(), s.price("other")] {
@@ -618,12 +708,48 @@ fn onboarding_late_metric_mixed_terms_and_separate_pools() {
         let sub = format!("/subscriptions/{}", id(&created));
         assert_eq!(rows(&s.get(&format!("{sub}/schedule"))).len(), 1);
         assert_eq!(s.usage(&sub), 7);
-        assert_eq!(s.search(json!(["eligible", "excluded"])), raw);
+        s.readback(&raw, &s.search(json!(["eligible", "excluded"])));
+        let upcoming = s.get(&format!(
+            "/invoices/upcoming?subscription_id={}",
+            id(&created)
+        ));
+        let check_lines = |invoice: &Value| {
+            assert_eq!(invoice["currency"], "USD");
+            let lines = invoice["line_items"].as_array().unwrap();
+            assert_eq!(lines.len(), 2);
+            let usage = lines.iter().find(|l| l["name"] == "Requests").unwrap();
+            assert_eq!(
+                usage["price"]["billable_metric"]["id"],
+                price["billable_metric_id"]
+            );
+            assert_eq!(usage["quantity"], 7);
+            assert_eq!(usage["subtotal"], "7.00");
+            let platform = lines.iter().find(|l| l["name"] == "Platform").unwrap();
+            assert_eq!(platform["quantity"], 1);
+            assert_eq!(platform["subtotal"], "31.00");
+            assert_eq!(invoice["total"], "33.00");
+        };
+        check_lines(&upcoming);
+        let usd = format!("{c}/credits/balance?currency=USD");
+        let debits = format!("{c}/credits/ledger?currency=USD&entry_type=decrement");
+        let pools = |s: &Run| {
+            assert_eq!(s.get(&usd)["balance"], 0);
+            assert_eq!(
+                s.get(&format!("{c}/credits/balance?currency=tokens"))["balance"],
+                11
+            );
+            s.readback(&untouched, &s.get(&tokens));
+            let ledger = s.get(&debits);
+            assert_eq!(rows(&ledger).len(), 1);
+            assert_eq!(ledger["data"][0]["amount"], 5);
+        };
+        pools(s);
         s.advance(END);
         let draft = s.get("/invoices?status=draft")["data"][0].clone();
         assert_eq!(draft["will_auto_issue"], false);
         let path = format!("/invoices/{}/issue", id(&draft));
         s.call("POST", &path, Value::Null, &[], 400);
+        s.readback(&draft, &s.get(&format!("/invoices/{}", id(&draft))));
         s.advance(READY);
         assert!(rows(&s.get("/invoices")).is_empty());
         s.checkpoint(branch);
@@ -636,30 +762,18 @@ fn onboarding_late_metric_mixed_terms_and_separate_pools() {
         );
         let bill = s.ok(&path, Value::Null);
         assert_eq!(bill["status"], "issued");
-        assert_eq!(bill["line_items"].as_array().unwrap().len(), 2);
-        assert_eq!(bill["total"], "33.00");
-        assert_eq!(
-            s.get(&format!("{c}/credits/balance?currency=USD"))["balance"],
-            0
-        );
-        assert_eq!(
-            s.get(&format!("{c}/credits/balance?currency=tokens"))["balance"],
-            11
-        );
-        assert_eq!(s.get(&tokens), untouched);
-        assert_eq!(
-            s.get(&format!(
-                "{c}/credits/ledger?currency=USD&entry_type=decrement"
-            ))["data"][0]["amount"],
-            5
-        );
+        check_lines(&bill);
 
         let bill_path = format!("/invoices/{}", id(&bill));
         for automatic in [true, false] {
             let issued = s.get(&bill_path);
             if !automatic {
                 assert_eq!(issued["status"], "issued");
+                assert!(issued["payment_failed_at"].is_string());
+                assert_eq!(issued["payment_attempts"].as_array().unwrap().len(), 1);
                 assert_eq!(issued["payment_attempts"][0]["succeeded"], false);
+                assert_eq!(issued["payment_attempts"][0]["amount"], "33.00");
+                pools(s);
                 let session = s.post(
                     &format!("{c}/portal_sessions"),
                     json!({"expires_in_minutes":5}),
@@ -673,10 +787,13 @@ fn onboarding_late_metric_mixed_terms_and_separate_pools() {
                 let again = s.call("POST", &pay, body, &headers, 200);
                 assert_eq!(again.headers["idempotent-replayed"], "true");
                 assert!(paid.body == again.body);
+                s.call("POST", &pay, Value::Null, &[], 400);
             }
             s.advance("2026-04-12T00:00:00Z");
             let paid = s.get(&bill_path);
             assert_eq!(paid["status"], "paid");
+            check_lines(&paid);
+            pools(s);
             // amount_due is the historical charge after balance application.
             assert_eq!(paid["amount_due"], "33.00");
             assert!(paid["paid_at"].is_string() && paid["payment_received_at"].is_string());
@@ -687,9 +804,13 @@ fn onboarding_late_metric_mixed_terms_and_separate_pools() {
                 1
             );
             assert_eq!(attempts[0]["amount"], "33.00");
+            assert_eq!(attempts[0]["succeeded"], true);
             if automatic {
                 s.restore(branch, READY);
                 s.ok(&path, Value::Null);
+            } else {
+                s.readback(&issued["payment_attempts"][0], &attempts[1]);
+                assert_ne!(id(&attempts[0]), id(&attempts[1]));
             }
         }
     });
@@ -717,9 +838,23 @@ fn repeat(
 
 #[test]
 fn t2_timezone_periods_and_stepped_advance() {
-    for (name, zone, month) in [
-        ("T2-utc", "UTC", "2026-03"),
-        ("T2-pacific", "America/Los_Angeles", "2026-02"),
+    for (name, zone, boundaries, expected) in [
+        (
+            "T2-utc",
+            "UTC",
+            ["2026-02-01T00:00:00Z", START, END],
+            [0, 1],
+        ),
+        (
+            "T2-pacific",
+            "America/Los_Angeles",
+            [
+                "2026-02-01T08:00:00Z",
+                "2026-03-01T08:00:00Z",
+                "2026-04-01T07:00:00Z",
+            ],
+            [1, 0],
+        ),
     ] {
         repeat(name, "2026-02-01T10:00:00Z", json!({}), |s, _, branch| {
             s.post("/customers",json!({"external_customer_id":ALIAS,"name":"Boundary","email":"a@example.invalid","timezone":zone}));
@@ -727,10 +862,11 @@ fn t2_timezone_periods_and_stepped_advance() {
                 "/plans",
                 json!({"name":"Monthly","currency":"USD","prices":[{"price":s.price("calls")}]}),
             );
-            s.post(
+            let created = s.post(
                 "/subscriptions",
                 json!({"external_customer_id":ALIAS,"plan_id":id(&plan),"auto_issuance":true}),
             );
+            let sub = format!("/subscriptions/{}", id(&created));
             let intake = "2026-03-01T08:30:00Z";
             s.advance(intake);
             let mut row = event("boundary", 1);
@@ -741,22 +877,19 @@ fn t2_timezone_periods_and_stepped_advance() {
             s.advance(finish);
             let bills = s.get("/invoices");
             assert_eq!(rows(&bills).len(), 2);
-            let positive = rows(&bills)
-                .iter()
-                .filter(|v| v["total"] == "1.00")
-                .collect::<Vec<_>>();
-            assert_eq!(positive.len(), 1);
-            assert!(
-                positive[0]["service_period_start"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with(month)
-            );
-            assert_eq!(positive[0]["line_items"][0]["quantity"], 1);
-            assert_eq!(
-                rows(&bills).iter().filter(|v| v["total"] == "0.00").count(),
-                1
-            );
+            let check_periods = |s: &Run| {
+                for (window, units) in boundaries.windows(2).zip(expected) {
+                    let invoice = rows(&bills)
+                        .iter()
+                        .find(|b| b["service_period_start"] == window[0])
+                        .expect("billing month");
+                    assert_eq!(invoice["service_period_end"], window[1]);
+                    assert_eq!(invoice["line_items"][0]["quantity"], units);
+                    assert_eq!(invoice["total"], format!("{units}.00"));
+                    assert_eq!(s.usage_between(&sub, window[0], window[1]), units);
+                }
+            };
+            check_periods(s);
             let state = s.c.inspect();
             s.restore(branch, intake);
             for t in [
@@ -768,7 +901,8 @@ fn t2_timezone_periods_and_stepped_advance() {
             ] {
                 s.advance(t);
             }
-            assert!(s.get("/invoices") == bills);
+            s.readback(&bills, &s.get("/invoices"));
+            check_periods(s);
             assert_eq!(s.c.inspect(), state);
         });
     }
@@ -795,6 +929,10 @@ fn t3_preview_stage_and_branch() {
         );
         assert_eq!(preview.headers["orb-dry-run"], "true");
         assert_eq!(s.c.inspect(), before);
+        let pending = "/subscription_changes?external_customer_id=shared&status=pending";
+        assert!(rows(&s.get(pending)).is_empty());
+        assert!(rows(&s.get("/subscriptions")).is_empty());
+        assert!(rows(&s.get("/invoices")).is_empty());
         let stage = s
             .call(
                 "POST",
@@ -814,9 +952,23 @@ fn t3_preview_stage_and_branch() {
             assert_eq!(invoice["total"], "31.00");
             assert_eq!(invoice["line_items"][0]["amount"], "31.00");
         }
-        assert_eq!(s.get(&change)["status"], "pending");
+        let detail = s.get(&change);
+        assert_eq!(detail["status"], "pending");
+        assert_eq!(detail["expiration_time"], "2026-03-02T00:00:00Z");
+        s.readback(&stage, &detail["subscription"]);
         s.call("GET", &terms, Value::Null, &[], 404);
-        s.call("PUT", &terms, json!({"net_terms":1}), &[], 404);
+        let conflict = s.call("PUT", &terms, json!({"net_terms":1}), &[], 404);
+        // The pin requires blocking the edit but does not settle this error.
+        assert_eq!(
+            conflict.body,
+            json!({"status":404, "title":"Subscription not found",
+            "detail":"Subscription not found",
+            "type":"https://docs.withorb.com/reference/error-responses#404-resource-not-found"})
+        );
+        s.readback(&detail, &s.get(&change));
+        let listed = s.get(pending);
+        assert_eq!(rows(&listed).len(), 1);
+        assert_eq!(listed["data"][0]["id"], detail["id"]);
         assert!(rows(&s.get("/subscriptions")).is_empty());
         assert!(rows(&s.get("/invoices")).is_empty());
         s.checkpoint(branch);
@@ -837,11 +989,16 @@ fn t3_preview_stage_and_branch() {
                 }
             }
             s.call("POST", &apply, json!({}), &[], 400);
+            assert!(rows(&s.get(pending)).is_empty());
+            let live = s.get("/subscriptions");
             if action == "apply" {
                 assert_eq!(s.get(&change)["status"], "applied");
+                assert_eq!(rows(&live).len(), 1);
+                assert_eq!(live["data"][0]["id"], stage["id"]);
                 assert_eq!(s.get(&terms)["id"], stage["id"]);
                 assert_eq!(s.invoice()["total"], "31.00");
             } else {
+                assert!(rows(&live).is_empty());
                 assert_eq!(s.get(&change)["status"], "cancelled");
                 s.call("GET", &terms, Value::Null, &[], 404);
                 assert!(rows(&s.get("/invoices")).is_empty());
@@ -878,20 +1035,46 @@ fn t4_discount_before_minimum_before_prepaid() {
             }
             let bill = s.invoice();
             let line = &bill["line_items"][0];
+            assert_eq!(bill["currency"], "USD");
+            let balance = s.get(&format!("{c}/credits/balance?currency=USD"));
+            let ledger = s.get(&format!(
+                "{c}/credits/ledger?currency=USD&entry_type=decrement"
+            ));
             assert_eq!(
                 line["adjustments"][0]["adjustment_type"],
                 "percentage_discount"
             );
             if only_fixed {
                 assert!(bill["minimum"].is_null());
+                assert_eq!(line["adjustments"].as_array().unwrap().len(), 1);
+                assert_eq!(line["subtotal"], "31.00");
+                assert_eq!(line["adjustments"][0]["amount"], "-3.10");
                 assert_eq!(bill["total"], "27.90");
+                assert_eq!(bill["amount_due"], "27.90");
+                assert_eq!(balance["balance"], 12);
+                assert!(rows(&ledger).is_empty());
             } else {
+                assert_eq!(line["quantity"], 200);
                 assert_eq!(line["subtotal"], "20.00");
                 assert_eq!(line["adjustments"][0]["amount"], "-2.00");
+                let decimal = |v: &Value| {
+                    v.as_str()
+                        .unwrap()
+                        .parse::<rust_decimal::Decimal>()
+                        .unwrap()
+                };
+                let discounted =
+                    decimal(&line["subtotal"]) + decimal(&line["adjustments"][0]["amount"]);
+                assert_eq!(discounted.to_string(), "18.00");
+                assert_eq!(line["adjustments"][1]["adjustment_type"], "minimum");
                 assert_eq!(line["adjustments"][1]["amount"], "32.00");
                 assert_eq!(line["adjusted_subtotal"], "50.00");
                 assert_eq!(line["credits_applied"], "12.00");
                 assert_eq!(bill["total"], "38.00");
+                assert_eq!(bill["amount_due"], "38.00");
+                assert_eq!(balance["balance"], 0);
+                assert_eq!(rows(&ledger).len(), 1);
+                assert_eq!(ledger["data"][0]["amount"], 12);
                 s.restore(branch, START);
             }
         }

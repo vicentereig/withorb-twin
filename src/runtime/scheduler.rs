@@ -160,6 +160,8 @@ struct Attempt {
 
 #[derive(Serialize, Deserialize)]
 pub struct State {
+    #[serde(skip)]
+    pub(crate) journal: super::live::Journal,
     now: Instant,
     seed: String,
     sequence: u64,
@@ -187,6 +189,7 @@ pub struct State {
 impl State {
     pub(super) fn new(now: Instant, seed: &str) -> Self {
         Self {
+            journal: Default::default(),
             now,
             seed: seed.to_owned(),
             sequence: 0,
@@ -394,6 +397,19 @@ impl State {
         ) {
             crate::ledger::reconcile(self, runtime)?;
             crate::invoices::reconcile(self, runtime)?;
+        }
+        if matches!(
+            job.kind,
+            JobKind::S3
+                | JobKind::Backfill
+                | JobKind::ExpireSubscriptionChange
+                | JobKind::Migration
+                | JobKind::CustomerCleanup
+                | JobKind::Invoice
+                | JobKind::Ledger { .. }
+                | JobKind::Provider
+        ) {
+            super::live::Journal::stage(self, job.id.clone());
         }
         self.executed.push(job);
         Ok(())

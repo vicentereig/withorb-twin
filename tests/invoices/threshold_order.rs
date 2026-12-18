@@ -126,3 +126,68 @@ fn plus_one_second_undercharge_control() {
 fn plus_one_second_exact_control() {
     check_crossing("2026-04-01T00:00:01Z", true, 18, true);
 }
+
+// INVOICES-05. Follow sources/llms-full.txt 17498–17513 with the original
+// threshold intact. The guide leaves the recalculation mechanism unspecified.
+// A local event amendment leaves 130 below the next incremental threshold.
+#[test]
+fn recalculation_without_lowering_threshold() {
+    let s = Server::open(None);
+    s.customer("a");
+    let mut body = plan(&s, json!([usage(&s, "calls")]), json!([]));
+    body["invoicing_threshold"] = json!("500");
+    let sub = s.post("/subscriptions", body);
+    let url = format!("/invoices/upcoming?subscription_id={}", id(&sub));
+    let initial = "2026-03-10T00:00:00Z";
+    advance(&s, initial);
+    super::report(&s, "initial", initial, 520);
+    let issued = s.get("/invoices");
+    assert_eq!(rows(&issued).len(), 1);
+    let first = &issued["data"][0];
+    assert_eq!(first["invoice_source"], "partial");
+    assert_eq!(first["status"], "issued");
+    assert_eq!(first["total"], "520.00");
+    assert_eq!(s.get(&path(first)), *first);
+    advance(&s, "2026-03-15T00:00:00Z");
+    s.call(
+        "PUT",
+        "/events/initial",
+        json!({"event_name":"calls","timestamp":initial,
+        "external_customer_id":"a","properties":{"units":650}}),
+        &[],
+        200,
+    );
+    assert_eq!(s.get("/invoices"), issued);
+    assert_eq!(s.get(&path(first)), *first);
+    assert!(rows(&s.get("/invoices?status=draft")).is_empty());
+    let upcoming = s.get(&url);
+    assert_eq!(upcoming["subtotal"], "650.00");
+    assert_eq!(
+        upcoming["line_items"][0]["partially_invoiced_amount"],
+        "520.00"
+    );
+    assert_eq!(upcoming["total"], "130.00");
+
+    // With no second partial, the twin bills the remaining 280 at close.
+    // The guide's 150 assumes 650 has already been billed.
+    let last = "2026-03-30T00:00:00Z";
+    advance(&s, last);
+    super::report(&s, "last", last, 150);
+    assert_eq!(s.get(&path(first)), *first);
+    assert_eq!(s.get("/invoices"), issued);
+    assert_eq!(s.get(&url)["total"], "280.00");
+    advance(&s, READY);
+    let bills = s.get("/invoices");
+    let parent = &bills["data"][0];
+    assert_eq!(bills["data"], json!([parent, first]));
+    assert_eq!(s.get(&path(parent)), *parent);
+    assert_eq!(parent["invoice_source"], "subscription");
+    assert_eq!(parent["status"], "issued");
+    assert_eq!(parent["subtotal"], "800.00");
+    assert_eq!(
+        parent["line_items"][0]["partially_invoiced_amount"],
+        "520.00"
+    );
+    assert_eq!(parent["amount_due"], "280.00");
+    assert!(rows(&s.get("/invoices?status=draft")).is_empty());
+}

@@ -56,6 +56,7 @@ fn preserve(expected: &mut Expected, old: &Value, settings: &Value) -> Result<()
             if !matches!(
                 k.as_str(),
                 "advance_basis"
+                    | "inherit_memo"
                     | "advance_total"
                     | "advance_postings"
                     | "closing_credits"
@@ -123,6 +124,10 @@ impl InvoiceDiff {
             }
             let mut extra = inv.clone();
             let mut settings = json!({"net_terms":row["net_terms"]});
+            if extra["memo"].is_null() {
+                extra["memo"] = cfg.memo(state, &extra, &Value::Null);
+                settings["inherit_memo"] = json!(true);
+            }
             let prefix = format!("{}_", id(inv));
             for line in extra["line_items"].as_array_mut().context("lines")? {
                 let interval = id(line)

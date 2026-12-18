@@ -93,7 +93,37 @@ pub fn issue_arrears(
     invoice["subtotal"] = json!(money(charge));
     invoice["credits_applied"] = json!(covered.normalize().to_string());
     invoice["tax"] = json!(tax);
-    invoice["line_items"] = json!([{"price":{"price_type":"usage_price"},"credits_applied":invoice["credits_applied"],"amount":money(taxable)}]);
+    // Synthetic one-unit usage over the previous 24 hours. Public reads and
+    // reversals validate the whole line, including its price and tax detail.
+    let end = account.state.now();
+    let start = end
+        .checked_sub_signed(chrono::TimeDelta::days(1))
+        .context("service start")?;
+    let mut price = invoices::one_time_price(
+        &format!("price_{id}"),
+        start,
+        &invoice["currency"],
+        &json!({"id":"synthetic_usage","name":"Usage"}),
+        "Usage",
+        &Value::Null,
+        &json!({"unit_amount":charge.to_string()}),
+    );
+    price["price_type"] = json!("usage_price");
+    price["billing_mode"] = json!("in_arrear");
+    price["billable_metric"] = json!({"id":"synthetic_usage"});
+    let taxes = if rate == ZERO {
+        json!([])
+    } else {
+        json!([{"tax_rate_description":"Synthetic tax","amount":tax,
+            "tax_rate_percentage":(rate * Decimal::from(100)).normalize().to_string()}])
+    };
+    invoice["service_period_start"] = json!(start);
+    invoice["service_period_end"] = json!(end);
+    invoice["line_items"] = json!([{"id":format!("usage_{id}"),"price":price,"name":"Usage",
+        "quantity":1,"start_date":start,"end_date":end,"subtotal":money(charge),
+        "adjusted_subtotal":charge.to_string(),"credits_applied":invoice["credits_applied"],
+        "amount":money(taxable),"partially_invoiced_amount":"0","tax_amounts":taxes,
+        "grouping":null,"adjustments":[],"sub_line_items":[],"filter":null,"usage_customer_ids":null}]);
     account.issue(&mut invoice, account.state.now(), false)?;
     account
         .state

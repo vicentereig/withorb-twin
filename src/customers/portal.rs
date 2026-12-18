@@ -18,21 +18,27 @@ fn link(identity: impl serde::Serialize) -> Value {
     json!(format!("https://portal.invalid/{token}"))
 }
 
-fn mint(input: &Input, state: &mut State, id: &str, purpose: &str) -> Result<Value> {
-    // Both POST routes honor the validated header. A preview rolls back the
-    // sequence, so even the same owner can receive this allocation again.
-    let preview = input
+fn preview(input: &Input) -> bool {
+    input
         .headers
         .get("dry-run")
-        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"true"));
-    Ok(link((purpose, id, preview, state.allocate(purpose)?)))
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"true"))
+}
+
+fn mint(input: &Input, state: &mut State, id: &str, purpose: &str) -> Result<Value> {
+    Ok(link((
+        purpose,
+        id,
+        preview(input),
+        state.allocate(purpose)?,
+    )))
 }
 
 pub(super) fn initialize(input: &Input, row: &mut Value) {
     if input.flags.get("portal_sessions_only") != Some(&true) {
-        // Preserve identical customer create previews, while distinguishing
-        // different customers that receive the same provisional ID.
-        row["portal_url"] = link(("initial", &row["id"], &input.body));
+        // Rolling back a dry run lets an identical create reuse this ID.
+        let purpose = if preview(input) { "preview" } else { "initial" };
+        row["portal_url"] = link((purpose, &row["id"], &input.body));
     }
 }
 

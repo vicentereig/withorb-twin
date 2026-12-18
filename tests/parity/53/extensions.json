@@ -1,0 +1,45 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"GET","target":"/invoices","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[],"pagination_metadata":{"has_more":false,"next_cursor":null}}}
+    },
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"POST","target":"/simulations","headers":{},"body":{}},
+      "reply": {"status":404,"headers":{},"body":{"status":404,"title":"Unknown twin route","detail":"Unknown twin route","type":"https://docs.withorb.com/reference/error-responses#404-url-not-found"}}
+    },
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"GET","target":"/invoices","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[],"pagination_metadata":{"has_more":false,"next_cursor":null}}}
+    },
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"POST","target":"/reports","headers":{},"body":{}},
+      "reply": {"status":404,"headers":{},"body":{"status":404,"title":"Unknown twin route","detail":"Unknown twin route","type":"https://docs.withorb.com/reference/error-responses#404-url-not-found"}}
+    },
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"GET","target":"/invoices","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[],"pagination_metadata":{"has_more":false,"next_cursor":null}}}
+    },
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"POST","target":"/custom_pricing/deploy","headers":{},"body":{}},
+      "reply": {"status":404,"headers":{},"body":{"status":404,"title":"Unknown twin route","detail":"Unknown twin route","type":"https://docs.withorb.com/reference/error-responses#404-url-not-found"}}
+    },
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"GET","target":"/invoices","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[],"pagination_metadata":{"has_more":false,"next_cursor":null}}}
+    }
+  ]
+}

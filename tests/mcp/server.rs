@@ -7,7 +7,7 @@ use hyper::{Request, body::Bytes, client};
 use hyper_util::rt::TokioIo;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{env, process::Command, time::Duration};
 
 pub const NONE: &str = "twin-no-access";
 pub const READ: &str = "twin-reader";
@@ -47,6 +47,24 @@ impl Server {
     pub fn rest(&self, path: &str, options: Options) -> Reply {
         self.client.twin.call(path, options)
     }
+    pub fn base_url(&self) -> &str {
+        self.client.twin.startup["baseUrl"].as_str().unwrap()
+    }
+    pub fn orb(&self, args: &[&str]) -> Value {
+        let output = Command::new("orb")
+            .env_clear()
+            .env("PATH", env::var_os("PATH").unwrap())
+            .env("ORB_BASE_URL", self.base_url())
+            .env("ORB_API_KEY", KEY)
+            .args(args)
+            .output()
+            .expect("install the orb CLI on PATH");
+        assert!(output.status.success(), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["success"], true);
+        reply["data"].clone()
+    }
+
     pub fn create(&self, name: &str) -> Value {
         let reply = self.rest(
             "/customers",
@@ -65,9 +83,8 @@ impl Server {
         self.send("POST", key, &body.to_string(), headers)
     }
     pub fn send(&self, method: &str, key: &str, body: &str, headers: &[(&str, &str)]) -> Reply {
-        let host = self.client.twin.startup["baseUrl"]
-            .as_str()
-            .unwrap()
+        let host = self
+            .base_url()
             .strip_prefix("http://")
             .unwrap()
             .strip_suffix("/v1")
@@ -126,9 +143,11 @@ impl Server {
     pub fn call(&self, key: &str, name: &str, args: Value, status: u16) -> Value {
         let reply = self.rpc(key, "tools/call", json!({"name":name,"arguments":args}));
         assert_eq!(reply.status, 200);
+        assert_eq!(reply.body["jsonrpc"], "2.0");
         assert_eq!(reply.body["id"], 9);
         let result = &reply.body["result"];
         assert_eq!(result["isError"], status >= 400, "{name}");
+        assert_eq!(result["content"][0]["type"], "text");
         let mut value: Value =
             serde_json::from_slice(result["content"][0]["text"].as_str().unwrap().as_bytes())
                 .unwrap();

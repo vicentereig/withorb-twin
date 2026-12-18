@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Inspect local Orb Twin activity, customer balances and saved requests.">
+  <title>Billing activity | Orb Twin</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/monitor/monitor.css">
+  <script type="module" src="/monitor/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to activity</a>
+  <div class="container">
+    <header>
+      <a class="brand" href="/monitor/" aria-label="Orb Twin home">Orb Twin</a>
+      <nav aria-label="Views">
+        <a id="live-link" href="?">Activity</a>
+        <a id="saved-link" href="?view=saved">Saved runs</a>
+      </nav>
+      <div class="scope" id="scope"></div>
+      <div class="signal">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M1 10h4l3-7 4 14 3-7h4"/></svg>
+        <span id="status" role="status">Connecting</span>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <noscript>Enable JavaScript to stream local billing activity. <a href="/monitor/usage.json">Read the synthetic usage cassette</a></noscript>
+      <div id="live">
+        <div class="notice" id="notice" hidden>
+          <span id="message" role="status"></span>
+          <button type="button" id="retry">Reconnect</button>
+          <form id="auth" hidden autocomplete="off">
+            <label>Local key <input type="password" id="key" autocomplete="off" required></label>
+            <button type="submit">Connect</button>
+          </form>
+        </div>
+        <div class="toolbar">
+          <div>
+            <h1>Billing activity</h1>
+            <div class="clock"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M10 5v5l3 2"/></svg><time id="clock">Waiting for the virtual clock</time></div>
+          </div>
+          <button id="pause" type="button" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5v10M13 5v10"/></svg><span>Pause</span></button>
+        </div>
+        <div class="split">
+          <section class="list" aria-label="Activity feed">
+            <div id="filters">
+              <label>Customer<select name="customer"></select></label>
+              <button type="button" id="more" class="mobile" aria-expanded="false" aria-controls="subscription-filter meter-filter kind-filter clear">Filters</button>
+              <label id="subscription-filter">Subscription<select name="subscription"></select></label>
+              <label id="meter-filter">Meter<select name="meter"></select></label>
+              <label id="kind-filter">Event type<select name="kind"></select></label>
+              <button type="button" class="plain" id="clear" disabled>Clear</button>
+            </div>
+            <div class="columns"><span>Time, UTC</span><span>Activity</span><span>Outcome</span></div>
+            <div id="feed" class="scroll"><div class="skeleton">Waiting for a snapshot…</div></div>
+          </section>
+          <aside class="detail scroll" aria-label="Billing inspector">
+            <button type="button" class="back plain mobile">Back to activity</button>
+            <div id="customer" role="region" aria-label="Current customer state" tabindex="0"></div>
+            <div id="event" role="region" aria-label="Selected activity" tabindex="0"></div>
+          </aside>
+        </div>
+        <div class="visually-hidden" id="announce" role="status" aria-atomic="true"></div>
+      </div>
+      <div id="saved" hidden>
+        <div class="toolbar">
+          <div><h1>Saved runs</h1><p id="provenance"></p></div>
+          <div class="tools">
+            <button type="button" id="open">Open run</button>
+            <button type="button" id="compare">Compare</button>
+            <input id="file" type="file" accept=".json,application/json" hidden aria-label="Run file">
+          </div>
+        </div>
+        <div id="file-error" role="alert" hidden></div>
+        <div class="split">
+          <section class="list" aria-label="Recorded requests">
+            <div class="run"><select name="run" aria-label="Saved run"></select><span id="step"></span></div>
+            <div id="requests" class="scroll"></div>
+          </section>
+          <section class="detail scroll" aria-label="Step inspector" tabindex="0">
+            <div class="line mobile"><button type="button" class="back plain">Back to requests</button>
+              <span id="position"></span></div>
+            <div id="evidence"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

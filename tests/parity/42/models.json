@@ -1,0 +1,51 @@
+{
+  "unit_with_proration": {"unit_amount":"2"},
+  "tiered_with_proration": {"tiers":[{"tier_lower_bound":"0","unit_amount":"2"},{"tier_lower_bound":"10","unit_amount":"1"}]},
+  "bulk_with_proration": {"tiers":[{"tier_lower_bound":"0","unit_amount":"2"},{"tier_lower_bound":"10","unit_amount":"1"}]},
+  "threshold_total_amount": {"consumption_table":[{"threshold":"5","total_amount":"2"},{"threshold":"10","total_amount":"8"}]},
+  "tiered_package_with_minimum": {
+    "package_size":5,
+    "tiers":[{"tier_lower_bound":"0","per_unit":"2","minimum_amount":"5"},{"tier_lower_bound":"10","per_unit":"1","minimum_amount":"7"}]
+  },
+  "tiered_with_minimum": {
+    "tiers":[{"tier_lower_bound":"0","unit_amount":"2","minimum_amount":"5"},{"tier_lower_bound":"10","unit_amount":"1","minimum_amount":"7"}]
+  },
+  "grouped_with_metered_minimum": {
+    "grouping_key":"cluster","pricing_key":"cloud","scaling_key":"size",
+    "scaling_factors":[{"scaling_value":"large","scaling_factor":"2"}],
+    "unit_amounts":[{"pricing_value":"AWS","unit_amount":"1"}],"minimum_unit_amount":"0.5"
+  },
+  "max_group_tiered_package": {
+    "grouping_key":"cluster","package_size":"5",
+    "tiers":[{"tier_lower_bound":"0","unit_amount":"2"},{"tier_lower_bound":"10","unit_amount":"1"}]
+  },
+  "cumulative_grouped_bulk": {
+    "group":"cluster","dimension_values":[
+      {"tier_lower_bound":"0","grouping_key":"east","unit_amount":"2"},
+      {"tier_lower_bound":"0","grouping_key":"west","unit_amount":"3"},
+      {"tier_lower_bound":"10","grouping_key":"east","unit_amount":"1"},
+      {"tier_lower_bound":"10","grouping_key":"west","unit_amount":"1.5"}
+    ]
+  },
+  "matrix_with_allocation": {
+    "dimensions":["cluster"],"default_unit_amount":"1","allocation":"3",
+    "matrix_values":[{"dimension_values":["east"],"unit_amount":"2"},{"dimension_values":["west"],"unit_amount":"3"}]
+  },
+  "tiered_matrix_with_allocation": {
+    "dimensions":["cluster"],"default_unit_amount":"1","allocation":"3",
+    "tiers":[{"dimension_values":["east"],"tier_lower_bound":"0","unit_amount":"2"},
+             {"dimension_values":["east"],"tier_lower_bound":"4","unit_amount":"1"},
+             {"dimension_values":["west"],"tier_lower_bound":"0","unit_amount":"3"}]
+  },
+  "matrix_with_threshold_discounts": {
+    "first_dimension":"cluster","default_unit_amount":"1",
+    "matrix_values":[{"first_dimension_value":"east","unit_amount":"2"},{"first_dimension_value":"west","unit_amount":"3"}],
+    "threshold_discount_groups":[{"cell_coordinates":"east;west","threshold_amount":"10","below_threshold_discount_percentage":"0","above_threshold_discount_percentage":"0.2"}]
+  },
+  "scalable_matrix_with_tiered_pricing": {
+    "first_dimension":"cluster","matrix_scaling_factors":[{"first_dimension_value":"east","scaling_factor":"2"},{"first_dimension_value":"west","scaling_factor":"1"}],
+    "tiers":[{"tier_lower_bound":"0","unit_amount":"2"},{"tier_lower_bound":"10","unit_amount":"1"}]
+  },
+  "minimum_composite": {"minimum_amount":"5","prorated":true},
+  "percent": {"percent":0.1,"minimum_amount":"4","maximum_amount":"6","prorated":true}
+}

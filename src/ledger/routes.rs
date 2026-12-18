@@ -50,7 +50,21 @@ fn handle(input: &Input, state: &mut State) -> Result<Reply> {
     let mut account = Account::load(state, customer)?;
     let result = account.dispatch(input);
     match result {
-        Ok(reply) => {
+        Ok(mut reply) => {
+            // These four list routes recompute from the current book. A fresh
+            // read satisfies any requested cache age, including zero.
+            if reply.status == 200
+                && matches!(
+                    input.operation.trim_end_matches("-external-id"),
+                    "fetch-customer-credits" | "fetch-customer-credits-ledger"
+                )
+                && input
+                    .headers
+                    .get("orb-cache-control")
+                    .is_some_and(|v| v == "cache")
+            {
+                reply = reply.header("orb-cache-updated-at", &account.state.now().to_rfc3339());
+            }
             if input.method != Method::GET && reply.status < 300 {
                 account.save()?;
             }

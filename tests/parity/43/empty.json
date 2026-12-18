@@ -1,0 +1,263 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers",
+        "headers": {},
+        "body": {
+          "name": "Synthetic",
+          "email": "a@example.invalid",
+          "currency": "USD",
+          "external_customer_id": "shared"
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {},
+        "body": {
+          "accounting_sync_configuration": null,
+          "additional_emails": [],
+          "auto_collection": false,
+          "auto_issuance": null,
+          "automatic_tax_enabled": false,
+          "balance": "0.00",
+          "billing_address": null,
+          "billing_entity_id": null,
+          "created_at": "2026-03-01T00:00:00Z",
+          "currency": "USD",
+          "default_payment_method": null,
+          "email": "a@example.invalid",
+          "email_delivery": false,
+          "exempt_from_automated_tax": null,
+          "external_customer_id": "shared",
+          "hierarchy": {
+            "children": [],
+            "parent": null
+          },
+          "id": "{{customer}}",
+          "metadata": {},
+          "name": "Synthetic",
+          "payment_configuration": null,
+          "payment_provider": null,
+          "payment_provider_id": null,
+          "portal_url": "https://portal.invalid/1e5a6c4c89b46614331e2f86b66efb538cccd6f81ea54f1068f9a1473eff5e08",
+          "reporting_configuration": null,
+          "shipping_address": null,
+          "tax_id": null,
+          "tax_ids": [],
+          "timezone": "UTC"
+        }
+      },
+      "bind": {
+        "/body/id": "{{customer}}"
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/missing/costs",
+        "headers": {
+          "orb-cache-control": "cache"
+        }
+      },
+      "reply": {
+        "status": 404,
+        "headers": {},
+        "body": {
+          "status": 404,
+          "type": "https://docs.withorb.com/reference/error-responses#404-resource-not-found",
+          "title": "Cost resource not found",
+          "detail": "Cost resource not found"
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/external_customer_id/missing/costs",
+        "headers": {
+          "orb-cache-control": "cache"
+        }
+      },
+      "reply": {
+        "status": 404,
+        "headers": {},
+        "body": {
+          "status": 404,
+          "type": "https://docs.withorb.com/reference/error-responses#404-resource-not-found",
+          "title": "Cost resource not found",
+          "detail": "Cost resource not found"
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/subscriptions/missing/costs",
+        "headers": {
+          "orb-cache-control": "cache"
+        }
+      },
+      "reply": {
+        "status": 404,
+        "headers": {},
+        "body": {
+          "status": 404,
+          "type": "https://docs.withorb.com/reference/error-responses#404-resource-not-found",
+          "title": "Cost resource not found",
+          "detail": "Cost resource not found"
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}/costs",
+        "headers": {
+          "orb-cache-control": "cache"
+        }
+      },
+      "reply": {
+        "status": 200,
+        "headers": {
+          "orb-change": "name=minified_costs,name=nonzero_price_costs",
+          "orb-cache-updated-at": "2026-03-01T00:00:00+00:00"
+        },
+        "body": {
+          "data": []
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}/costs?timeframe_start=2026-03-01T00:00:00Z",
+        "headers": {
+          "orb-cache-control": "cache"
+        }
+      },
+      "reply": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "status": 400,
+          "type": "https://docs.withorb.com/reference/error-responses#400-request-validation-errors",
+          "title": "Invalid request",
+          "detail": "Invalid request",
+          "validation_errors": [
+            "Invalid or missing cost parameters or unsupported rating rule"
+          ]
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/external_customer_id/shared/costs?timeframe_end=2026-03-05T00:00:00Z",
+        "headers": {
+          "orb-cache-control": "cache"
+        }
+      },
+      "reply": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "status": 400,
+          "type": "https://docs.withorb.com/reference/error-responses#400-request-validation-errors",
+          "title": "Invalid request",
+          "detail": "Invalid request",
+          "validation_errors": [
+            "Invalid or missing cost parameters or unsupported rating rule"
+          ]
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}/costs?timeframe_start=2026-03-05T00:00:00Z&timeframe_end=2026-03-01T00:00:00Z",
+        "headers": {
+          "orb-cache-control": "cache"
+        }
+      },
+      "reply": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "status": 400,
+          "type": "https://docs.withorb.com/reference/error-responses#400-request-validation-errors",
+          "title": "Invalid request",
+          "detail": "Invalid request",
+          "validation_errors": [
+            "Invalid or missing cost parameters or unsupported rating rule"
+          ]
+        }
+      }
+    },
+    {
+      "offset_seconds": 11,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}/costs",
+        "headers": {
+          "orb-cache-control": "cache"
+        }
+      },
+      "reply": {
+        "status": 200,
+        "headers": {
+          "orb-change": "name=minified_costs,name=nonzero_price_costs",
+          "orb-cache-updated-at": "2026-03-01T00:00:11+00:00"
+        },
+        "body": {
+          "data": []
+        }
+      }
+    },
+    {
+      "offset_seconds": 11,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/external_customer_id/shared/costs",
+        "headers": {
+          "orb-cache-control": "cache"
+        }
+      },
+      "reply": {
+        "status": 200,
+        "headers": {
+          "orb-change": "name=minified_costs,name=nonzero_price_costs",
+          "orb-cache-updated-at": "2026-03-01T00:00:11+00:00"
+        },
+        "body": {
+          "data": []
+        }
+      }
+    }
+  ]
+}

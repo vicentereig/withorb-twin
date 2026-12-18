@@ -15,6 +15,7 @@ if version("orb-billing") != "4.109.0":
     raise ValueError("Unexpected SDK version")
 
 trace = []
+bodies = []
 
 
 def guard(request: httpx.Request) -> None:
@@ -24,6 +25,8 @@ def guard(request: httpx.Request) -> None:
 
 
 def record(response: httpx.Response) -> None:
+    response.read()
+    bodies.append(response.json())
     trace.append([response.request.url.raw_path.decode("ascii"), response.status_code])
 
 
@@ -47,4 +50,4 @@ with httpx.Client(
         }
         for page in client.customers.list().iter_pages()
     ]
-    print(json.dumps({"pages": pages, "trace": trace}))
+    print(json.dumps({"pages": pages, "trace": trace, "bodies": bodies}))

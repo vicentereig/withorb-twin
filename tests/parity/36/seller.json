@@ -1,0 +1,209 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/account/billing_entities",
+        "headers": {
+          "idempotency-key": "seller-36"
+        },
+        "body": {
+          "name": "A",
+          "legal_name": "Alpha",
+          "address": {
+            "country": "DE"
+          },
+          "external_billing_entity_id": "s/1"
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {
+          "idempotency-key": "seller-36"
+        },
+        "body": {
+          "name": "A",
+          "legal_name": "Alpha",
+          "address": {
+            "country": "DE",
+            "line1": null,
+            "line2": null,
+            "city": null,
+            "state": null,
+            "postal_code": null
+          },
+          "external_billing_entity_id": "s/1",
+          "id": "{{seller}}",
+          "created_at": "2026-03-01T00:00:00Z",
+          "is_default": false,
+          "status": "active",
+          "invoice_settings": {
+            "memo": null
+          },
+          "tax_registrations": [],
+          "payment_gateway_connections": [],
+          "default_payment_gateway_connection_id": null
+        }
+      },
+      "bind": {
+        "/body/id": "{{seller}}"
+      }
+    },
+    {
+      "offset_seconds": 1,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/account/billing_entities",
+        "headers": {
+          "idempotency-key": "seller-36"
+        },
+        "body": {
+          "name": "A",
+          "legal_name": "Alpha",
+          "address": {
+            "country": "DE"
+          },
+          "external_billing_entity_id": "s/1"
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {
+          "idempotency-key": "seller-36",
+          "idempotent-replayed": "true"
+        },
+        "body": {
+          "name": "A",
+          "legal_name": "Alpha",
+          "address": {
+            "country": "DE",
+            "line1": null,
+            "line2": null,
+            "city": null,
+            "state": null,
+            "postal_code": null
+          },
+          "external_billing_entity_id": "s/1",
+          "id": "{{seller}}",
+          "created_at": "2026-03-01T00:00:00Z",
+          "is_default": false,
+          "status": "active",
+          "invoice_settings": {
+            "memo": null
+          },
+          "tax_registrations": [],
+          "payment_gateway_connections": [],
+          "default_payment_gateway_connection_id": null
+        }
+      }
+    },
+    {
+      "offset_seconds": 2,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/account/billing_entities",
+        "headers": {},
+        "body": {
+          "name": "A",
+          "legal_name": "Alpha",
+          "address": {
+            "country": "DE"
+          },
+          "external_billing_entity_id": "s/1"
+        }
+      },
+      "reply": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "status": 400,
+          "title": "Billing entity alias already reserved",
+          "detail": "Billing entity alias already reserved",
+          "type": "https://docs.withorb.com/reference/error-responses#400-duplicate-resource-creation"
+        }
+      }
+    },
+    {
+      "offset_seconds": 2,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/account/billing_entities/{{seller}}",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "name": "A",
+          "legal_name": "Alpha",
+          "address": {
+            "country": "DE",
+            "line1": null,
+            "line2": null,
+            "city": null,
+            "state": null,
+            "postal_code": null
+          },
+          "external_billing_entity_id": "s/1",
+          "id": "{{seller}}",
+          "created_at": "2026-03-01T00:00:00Z",
+          "is_default": false,
+          "status": "active",
+          "invoice_settings": {
+            "memo": null
+          },
+          "tax_registrations": [],
+          "payment_gateway_connections": [],
+          "default_payment_gateway_connection_id": null
+        }
+      }
+    },
+    {
+      "offset_seconds": 2,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/account/billing_entities/external_billing_entity_id/s%2F1",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "name": "A",
+          "legal_name": "Alpha",
+          "address": {
+            "country": "DE",
+            "line1": null,
+            "line2": null,
+            "city": null,
+            "state": null,
+            "postal_code": null
+          },
+          "external_billing_entity_id": "s/1",
+          "id": "{{seller}}",
+          "created_at": "2026-03-01T00:00:00Z",
+          "is_default": false,
+          "status": "active",
+          "invoice_settings": {
+            "memo": null
+          },
+          "tax_registrations": [],
+          "payment_gateway_connections": [],
+          "default_payment_gateway_connection_id": null
+        }
+      }
+    }
+  ]
+}

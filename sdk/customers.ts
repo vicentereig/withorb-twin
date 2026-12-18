@@ -11,6 +11,7 @@ if (JSON.parse(readFileSync(manifest, 'utf8')).version !== '6.49.0') {
   throw new Error('Unexpected SDK version');
 }
 
+const bodies: unknown[] = [];
 const trace: [string, number][] = [];
 const client = new Orb({
   baseURL,
@@ -24,6 +25,7 @@ const client = new Orb({
       throw new Error('Unexpected SDK request');
     }
     const response = await fetch(request);
+    bodies.push(await response.clone().json());
     trace.push([target.pathname + target.search, response.status]);
     return response;
   },
@@ -37,4 +39,4 @@ for await (const page of (await client.customers.list()).iterPages()) {
     cursor: page.pagination_metadata.next_cursor,
   });
 }
-console.log(JSON.stringify({ pages, trace }));
+console.log(JSON.stringify({ pages, trace, bodies }));

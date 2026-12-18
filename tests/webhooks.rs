@@ -2,8 +2,12 @@
 mod common;
 #[path = "common/control.rs"]
 mod control;
+#[path = "webhooks/parity_51.rs"]
+mod parity_51;
 #[path = "webhooks/receiver.rs"]
 mod receiver;
+#[path = "vcr/strict.rs"]
+mod strict;
 
 use chrono::TimeDelta;
 use common::Options;
@@ -82,7 +86,9 @@ fn filtered_snapshots_and_secrets() {
     assert_eq!(drain(&c)["count"], 1);
     a.next().checked(secret(&first));
     b.empty();
-    let snapshot = create(&c, json!({"url":"https://unmapped.invalid"}));
+    let url = "https://snapshot.example.invalid/hook";
+    let snapshot = create(&c, json!({"url":url}));
+    let original = Recorder::attach(&c, url, []);
     assert_eq!(
         snapshot["enabled_event_types"].as_array().unwrap().len(),
         91
@@ -111,6 +117,7 @@ fn filtered_snapshots_and_secrets() {
     assert_eq!(drain(&c)["count"], 1);
     assert_eq!(b.next().checked(secret(&second))["type"], "fixture.new");
     a.empty();
+    original.empty();
     let list = c.twin.get(BASE).body;
     assert_eq!(list["data"].as_array().unwrap().len(), 3);
     for row in list["data"].as_array().unwrap() {
@@ -190,6 +197,15 @@ fn retry_after_restart_freezes_bytes_and_signs_again() {
         )
     };
     assert!(valid(&format!("v1=bad {}", one.signature), &one.raw, now));
+    assert!(!valid("v1=bad v1=wrong", &one.raw, now));
+    assert!(!verify(
+        secret(&first),
+        "",
+        &one.signature,
+        &one.raw,
+        now,
+        TimeDelta::seconds(60)
+    ));
     assert!(!valid(
         &one.signature,
         &[one.raw.as_slice(), b" "].concat(),
@@ -267,18 +283,30 @@ fn registry_validation_pagination_limit_and_replay() {
             Options {
                 method: "POST",
                 headers,
-                body: Some(json!({"url":A})),
+                body: Some(json!({"url":"https://a.example.invalid/hook",
+                    "enabled_event_types":["invoice.issued"],"payload_style":"standard"})),
                 ..Options::default()
             },
         )
     };
-    assert_eq!(post(&[("Dry-Run", "True")]).status, 201);
+    let preview = post(&[("Dry-Run", "True")]);
+    assert_eq!(preview.status, 201);
+    assert_eq!(preview.headers["orb-dry-run"], "true");
     assert_eq!(c.twin.get(BASE).body["data"], json!([]));
     let first = post(&[("Idempotency-Key", "create")]);
     let again = post(&[("Idempotency-Key", "create")]);
+    assert_eq!((first.status, again.status), (201, 201));
+    assert!(!secret(&first.body).is_empty());
     assert_eq!(again.headers["idempotent-replayed"], "true");
-    assert_eq!(first.body, again.body);
+    assert!(first.body == again.body);
     let id = path(&first.body);
+    let expected = json!({"id":first.body["id"],"created_at":"2026-03-01T00:00:00Z",
+        "enabled":true,"url":"https://a.example.invalid/hook",
+        "enabled_event_types":["invoice.issued"],"payload_style":"standard"});
+    assert_eq!(call(&c, "GET", &id, None, 200), expected);
+    let single = call(&c, "GET", &format!("{BASE}?limit=1"), None, 200);
+    assert_eq!(single["data"], json!([expected]));
+    assert_eq!(single["pagination_metadata"]["has_more"], false);
     call(&c, "PUT", &id, Some(json!({"url":null})), 400);
     call(
         &c,
@@ -287,7 +315,7 @@ fn registry_validation_pagination_limit_and_replay() {
         Some(json!({"url":B,"enabled_event_types":["bad"]})),
         400,
     );
-    assert_eq!(call(&c, "GET", &id, None, 200)["url"], A);
+    assert_eq!(call(&c, "GET", &id, None, 200), expected);
     advance(&c, "2026-03-01T00:00:01Z");
     for i in 1..20 {
         create(
@@ -295,7 +323,35 @@ fn registry_validation_pagination_limit_and_replay() {
             json!({"url":format!("https://example.invalid/{i}"),"enabled_event_types":[]}),
         );
     }
-    call(&c, "POST", BASE, Some(json!({"url":B})), 400);
+    let full = call(&c, "GET", BASE, None, 200);
+    assert_eq!(full["data"].as_array().unwrap().len(), 20);
+    let error = call(&c, "POST", BASE, Some(json!({"url":B})), 400);
+    assert_eq!(
+        error["type"],
+        "https://docs.withorb.com/reference/error-responses#400-constraint-violation"
+    );
+    assert_eq!(call(&c, "GET", BASE, None, 200), full);
+    let newest = call(&c, "GET", &format!("{BASE}?limit=1"), None, 200);
+    assert_eq!(newest["data"], json!([full["data"][0]]));
+    assert_eq!(newest["pagination_metadata"]["has_more"], true);
+    let cursor = newest["pagination_metadata"]["next_cursor"]
+        .as_str()
+        .unwrap();
+    let next = call(
+        &c,
+        "GET",
+        &format!("{BASE}?limit=1&cursor={cursor}"),
+        None,
+        200,
+    );
+    assert_eq!(next["data"], json!([full["data"][1]]));
+    assert!(
+        full["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e.get("secret").is_none())
+    );
     let page = call(&c, "GET", &format!("{BASE}?limit=19"), None, 200);
     assert_eq!(page["data"].as_array().unwrap().len(), 19);
     let token = page["pagination_metadata"]["next_cursor"].as_str().unwrap();
@@ -306,7 +362,11 @@ fn registry_validation_pagination_limit_and_replay() {
     );
     assert_eq!(last["data"][0]["id"], first.body["id"]);
     call(&c, "DELETE", &id, None, 204);
-    call(&c, "GET", &id, None, 404);
+    let missing = call(&c, "GET", &id, None, 404);
+    assert_eq!(
+        missing["type"],
+        "https://docs.withorb.com/reference/error-responses#404-resource-not-found"
+    );
     call(&c, "DELETE", &id, None, 404);
     create(&c, json!({"url":B}));
 }
@@ -450,7 +510,11 @@ fn seven_day_window_is_strict_and_per_endpoint() {
     let c = Client::start(None, scope());
     let first = create(&c, json!({"url":A}));
     let second = create(&c, json!({"url":B}));
-    let a = Recorder::attach(&c, A, std::iter::once(204).chain([500; 99]).chain([204]));
+    let a = Recorder::attach(
+        &c,
+        A,
+        std::iter::once(204).chain([500; 99]).chain([204, 500]),
+    );
     let b = Recorder::attach(&c, B, std::iter::once(204).chain([503; 100]));
     // This success must age out of the denominator.
     event(&c);
@@ -498,15 +562,20 @@ fn seven_day_window_is_strict_and_per_endpoint() {
             assert_eq!(capture.checked(secret(endpoint))["id"], attempt["id"]);
         }
     }
-    event(&c);
+    // At 100/101 even rounding to one decimal place would miss the crossing.
+    let crossing = event(&c);
     assert_eq!(drain(&c)["count"], 1);
-    a.next().checked(secret(&first));
+    assert_eq!(a.next().checked(secret(&first))["id"], crossing["event_id"]);
     b.empty();
+    assert!(!enabled(&first));
+    assert_eq!(c.inspect()["pending"], json!([]));
+    call(&c, "POST", &format!("{}/enable", path(&first)), None, 200);
     call(&c, "POST", &format!("{}/enable", path(&second)), None, 200);
     event(&c);
     assert_eq!(drain(&c)["count"], 2);
+    a.next().checked(secret(&first));
     b.next().checked(secret(&second));
-    assert!(enabled(&second));
+    assert!(enabled(&first) && enabled(&second));
 }
 
 #[test]

@@ -117,6 +117,22 @@ fn money(value: &str) -> Result<Amount> {
 }
 
 impl Line {
+    // An unbilled line can be recognized before the invoice exists. Permit
+    // its first bill to supply that one missing dimension, never a reassignment.
+    pub(super) fn same_identity(&self, old: &Self) -> bool {
+        if self.currency != old.currency {
+            return false;
+        }
+        if self.dimensions == old.dimensions {
+            return true;
+        }
+        if !old.bills.is_empty() || self.bills.is_empty() {
+            return false;
+        }
+        let mut dimensions = self.dimensions.clone();
+        dimensions.remove(&Axis::Invoice).is_some() && dimensions == old.dimensions
+    }
+
     pub(super) fn schedule(&self, basis: Option<&InvoiceBasis>) -> Result<Schedule> {
         ensure!(!self.id.is_empty() && !self.currency.is_empty());
         ensure!(

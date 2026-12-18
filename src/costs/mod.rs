@@ -106,12 +106,21 @@ fn reports<'a>(state: &'a State, subs: &[Subscription]) -> Result<Vec<Row<'a>>> 
         }
     }
     let mut rows = vec![];
+    // Resolving a customer projects its hierarchy and gateway settings.
+    // Reuse the ID only within this snapshot so an alias change on the next
+    // request still changes attribution (and the cost cache revision).
+    let mut resolved = BTreeMap::new();
     for event in events::effective(state)? {
-        if let Some(customer) = events::customer(state, event)
-            && let Some(id) = customer["id"].as_str()
-            && ids.contains(id)
-        {
-            rows.push(Row::new(event, id.into())?);
+        let key = (
+            event["customer_id"].as_str(),
+            event["external_customer_id"].as_str(),
+        );
+        let owner = resolved.entry(key).or_insert_with(|| {
+            let customer = events::customer(state, event)?;
+            ids.get(customer["id"].as_str()?).copied()
+        });
+        if let Some(id) = *owner {
+            rows.push(Row::new(event, id.to_owned())?);
         }
     }
     rows.sort_by_key(|r| r.at);

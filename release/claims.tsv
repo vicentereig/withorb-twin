@@ -2,14 +2,14 @@ scenario	interface	operations
 usage	HTTP	ping ingest search-events
 T1	HTTP	ping create-customer create-item create-metric publish-metric create-plan create-subscription ingest fetch-subscription-usage search-events list-invoices create-customer-balance-transaction create-webhook-endpoint issue-invoice fetch-invoice fetch-customer list-balance-transactions list-customers
 T1	Webhook	invoice.issued
-T2	HTTP	ping create-customer create-item create-metric publish-metric create-plan create-subscription ingest list-invoices
-T3	HTTP	ping create-customer create-item create-plan create-subscription fetch-subscription-change list-subscriptions list-invoices cancel-subscription-change apply-subscription-change fetch-subscription
-T4	HTTP	ping create-customer create-ledger-entry create-item create-metric publish-metric create-plan create-subscription ingest list-invoices
-T5	HTTP	ping create-customer create-customer-balance-transaction create-item create-plan create-subscription list-invoices create-webhook-endpoint list-balance-transactions fetch-subscription fetch-customer cancel-subscription
+T2	HTTP	ping create-customer create-item create-metric publish-metric create-plan create-subscription ingest list-invoices fetch-subscription-usage
+T3	HTTP	ping create-customer create-item create-plan create-subscription fetch-subscription-change list-subscriptions list-invoices cancel-subscription-change apply-subscription-change fetch-subscription list-subscription-changes
+T4	HTTP	ping create-customer create-ledger-entry create-item create-metric publish-metric create-plan create-subscription ingest list-invoices fetch-customer-credit-balance-summary fetch-customer-credits-ledger
+T5	HTTP	ping create-customer create-customer-balance-transaction create-item create-plan create-subscription list-invoices create-webhook-endpoint list-balance-transactions fetch-subscription fetch-customer cancel-subscription list-credit-notes fetch-credit-note
 T5	Webhook	credit_note.issued
 T6	HTTP	ping create-customer create-ledger-entry create-item create-metric publish-metric create-plan create-subscription ingest list-invoices create-backfill fetch-subscription-usage close-backfill fetch-backfill search-events fetch-customer-credits-ledger revert-backfill fetch-customer-credit-balance-summary
 T6-open	HTTP	fetch-upcoming-invoice
-onboarding	HTTP	ping list-billing-entities create-customer update-customer fetch-customer create-ledger-entry fetch-customer-credits-ledger ingest search-events create-item create-metric publish-metric evaluate-multiple-prices create-plan create-subscription fetch-subscription-schedule fetch-subscription-usage list-invoices sync-customer-payment-methods-from-gateway issue-invoice fetch-customer-credit-balance-summary fetch-invoice create-customer-portal-session pay-invoice
+onboarding	HTTP	ping list-billing-entities create-customer update-customer fetch-customer create-ledger-entry fetch-customer-credits-ledger ingest search-events create-item create-metric publish-metric evaluate-multiple-prices create-plan create-subscription fetch-subscription-schedule fetch-subscription-usage list-invoices sync-customer-payment-methods-from-gateway issue-invoice fetch-customer-credit-balance-summary fetch-invoice create-customer-portal-session pay-invoice fetch-upcoming-invoice
 tools	MCP	ping create_customer fetch_customer
 accounts_portal	HTTP	ping create-customer fetch-customer-external-id update-customer-external-id fetch-customer create-customer-portal-session-by-external-id reset-customer-portal-url-by-external-id create-customer-portal-session reset-customer-portal-url delete-customer list-customers
 accounts_sellers	HTTP	ping list-billing-entities create-billing-entity fetch-billing-entity-external-id update-billing-entity-external-id fetch-billing-entity update-billing-entity archive-billing-entity-external-id unarchive-billing-entity archive-billing-entity unarchive-billing-entity-external-id

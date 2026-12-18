@@ -83,12 +83,20 @@ fn project(input: &Input, state: &State, sub: &Subscription) -> Result<Value> {
             if labels.len() != keys.len() {
                 continue;
             }
+            // Count distinct tuples across prices and cycles before rating
+            // thousands of groups that would be rejected even with limit=1.
             let origin = cycle(&cal, p, row.at, (start, end))?.0;
-            buckets.entry((origin, labels)).or_default().push(row);
+            buckets
+                .entry((origin, labels))
+                .or_insert_with_key(|(_, labels)| {
+                    amounts.entry(labels.clone()).or_default();
+                    Vec::new()
+                })
+                .push(row);
+            ensure!(amounts.len() <= 5000);
         }
         for ((_, labels), group) in buckets {
-            *amounts.entry(labels).or_default() += usage.aggregate(&p.price, &group)?.1;
-            ensure!(amounts.len() <= 5000);
+            *amounts.get_mut(&labels).context("group")? += usage.aggregate(&p.price, &group)?.1;
         }
     }
     let full: Amount = amounts.values().sum();

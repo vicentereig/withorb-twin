@@ -143,9 +143,14 @@ fn verify(api: &Endpoint) -> Value {
     let invoice = only(&docs["data"]);
     assert_eq!(invoice["status"], "issued");
     assert_eq!(invoice["subscription"]["id"], id);
+    assert_eq!(invoice["currency"], "USD");
+    assert_eq!(invoice["total"], "3.25");
     assert_eq!(invoice["amount_due"], "3.25");
     let lines = &invoice["line_items"];
     let line = only(lines);
+    assert_eq!(line["start_date"], START);
+    assert_eq!(line["end_date"], END);
+    assert_eq!(line["price"]["unit_config"]["unit_amount"], "0.25");
     assert_eq!(line["amount"], "3.25");
     assert_eq!(line["quantity"], 13);
     assert_eq!(line["price"], interval["price"]);

@@ -39,10 +39,11 @@ pub(super) fn handle(input: &Input, state: &mut State, body: &Value) -> Result<R
                 "amount"
                     if Decimal::from_str(prices::decimal(&discount["amount_discount"])?)
                         .is_ok() => {}
+                // The parser enforces nonnegative amounts. Compare the
+                // fraction to one before any rounding of the JSON number.
                 "percentage"
-                    if discount["percentage_discount"]
-                        .as_f64()
-                        .is_some_and(|p| (0.0..=1.0).contains(&p)) => {}
+                    if orb_twin::rating::decimal(&discount["percentage_discount"])
+                        .is_ok_and(|p| p.numer() <= p.denom()) => {}
                 _ => return Err(Invalid("discount")),
             }
             let limit = max_redemptions(body)?;

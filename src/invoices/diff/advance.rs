@@ -95,7 +95,7 @@ impl InvoiceDiff {
                 self.reconciled_lines
                     .push((id(doc).into(), id(line).into()));
                 if delta.net < Decimal::ZERO {
-                    let mut expected = delta.supplement(state.now(), sub, &customer, cfg)?;
+                    let mut expected = delta.supplement(state, sub, &customer, cfg)?;
                     if let Some(old) = pending {
                         expected.doc["invoice_date"] = old["invoice_date"].clone();
                         preserve(&mut expected, old, &state.resources[&meta(id(old))])?;
@@ -219,11 +219,12 @@ impl<'a> Adjustment<'a> {
 
     fn supplement(
         &self,
-        now: Instant,
+        state: &State,
         sub: &Subscription,
         customer: &Value,
         cfg: &Config,
     ) -> Result<Expected> {
+        let now = state.now();
         let settings = &sub.assignments[sub.index(instant(&self.root["start_date"])?)].settings;
         let auto = settings["auto_issuance"]
             .as_bool()
@@ -235,7 +236,7 @@ impl<'a> Adjustment<'a> {
         doc["invoice_source"] = json!("subscription");
         doc["subscription"] = json!({"id":sub.id});
         doc["billing_entity_id"] = sub.billing_entity_id.clone();
-        doc["memo"] = settings["default_invoice_memo"].clone();
+        doc["memo"] = cfg.memo(state, &doc, &settings["default_invoice_memo"]);
         doc["is_payable_now"] = json!(true);
         let mut item = lines::base(
             "correction",
@@ -256,7 +257,8 @@ impl<'a> Adjustment<'a> {
         lines::totals(&mut doc)?;
         Ok(Expected {
             doc,
-            settings: json!({"correction_for":id(self.root),"net_terms":settings["net_terms"]}),
+            settings: json!({"correction_for":id(self.root),"net_terms":settings["net_terms"],
+                "inherit_memo":settings["default_invoice_memo"].is_null()}),
         })
     }
 

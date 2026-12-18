@@ -1,0 +1,12 @@
+{
+  "scanned": "2026-12-17",
+  "findings": {
+    "framework": "Rust loopback service (src/main.rs:33), no existing web UI",
+    "fonts": "No bundled faces",
+    "palette": "Warm paper, ink and a clay selection specified on ORB-32",
+    "motion": "State changes only",
+    "spacing": "Aligned time and delta columns from the supplied timeline reference"
+  },
+  "preserve": ["tests/vcr/usage.json:1", "tests/release/audit.rs:603", "Private local controls in spec/runtime.md:11"],
+  "introduce": ["Same-origin live feed", "Pinned customer state", "Read-only local run inspector"]
+}

@@ -468,3 +468,49 @@ fn override_can_differ_from_catalog_by_less_than_float_precision() {
         override_amount
     );
 }
+
+// LEDGER-05. Compare the same paid-rate period at the two interval boundaries.
+#[test]
+fn mid_march_allocation_fee_survives_only_while_the_line_exists() {
+    let s = Server::open(None);
+    s.customer("a");
+    advance(&s, "2026-03-15T00:00:00Z");
+    let sub = subscribe(
+        &s,
+        json!([{"allocation_price":{"amount":"20","currency":"USD",
+        "cadence":"monthly","expires_at_end_of_cadence":true,"per_unit_cost_basis":"0.25"}}]),
+    );
+    let line = allocation(&sub);
+    let active = expires(&s, APRIL);
+    let future = expires(&s, MAY);
+    assert_eq!(active["balance"], 20);
+    assert_eq!(active["effective_date"], "2026-03-15T00:00:00Z");
+    assert_eq!(future["effective_date"], APRIL);
+    let funding = |b: &Value| s.get(&format!("/credit_blocks/{}/invoices", id(b)));
+    let invoice = format!("/invoices/{}", id(&funding(&active)["invoices"][0]));
+    let issued = s.get(&invoice);
+    assert_eq!(issued["status"], "issued");
+    assert_eq!(issued["total"], "5.00");
+    assert_eq!(funding(&future)["invoices"][0]["status"], "draft");
+    advance(&s, "2026-03-16T00:00:00Z");
+    s.control(json!({"op":"checkpoint","label":"full"}));
+    for (end, remaining) in [("2026-03-20T00:00:00Z", 20), ("2026-03-15T00:00:00Z", 0)] {
+        s.control(json!({"op":"restore","label":"full"}));
+        ok(
+            &s,
+            &format!("/subscriptions/{}/price_intervals", id(&sub)),
+            json!({"edit":[{"price_interval_id":id(line),"end_date":end}]}),
+        );
+        assert_eq!(s.get(SUMMARY)["balance"], remaining);
+        assert_eq!(funding(&future)["invoices"], json!([]));
+        advance(&s, "2026-03-21T00:00:00Z");
+        assert_eq!(funding(&active)["block"]["balance"], remaining);
+        if remaining == 0 {
+            assert_eq!(s.get(&invoice)["status"], "void");
+        } else {
+            assert_eq!(s.get(&invoice), issued);
+        }
+        advance(&s, APRIL);
+        assert_eq!(s.get(SUMMARY)["balance"], 0);
+    }
+}

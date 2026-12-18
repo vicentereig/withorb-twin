@@ -165,15 +165,25 @@ fn conversion_mapping_schema_and_conflicting_keys_are_isolated_by_record() {
         (1, 8, "validation"),
     ] {
         let id = message_id(&messages[index]);
-        assert!(
-            records.iter().any(|(_, v)| v["message_id"] == id
-                && v["row"] == n
-                && v["offset"] == n - 1
-                && v["reason"] == reason),
-            "{records:?}"
+        let key = ["mixed.csv", "mixed.jsonl"][index];
+        let suffix = if n == 1 {
+            String::new()
+        } else {
+            format!(".{}", n - 1)
+        };
+        let path = format!("/fail-bucket/{id}{suffix}.json");
+        let letter: Value = serde_json::from_str(&s.send("GET", &path, "", "", 200)).unwrap();
+        assert_eq!(
+            letter,
+            json!({"bucket":"source-bucket","key":key,"message_id":id,
+                "row":n,"offset":n-1,"reason":reason})
         );
     }
+    s.counts(0, 0);
+    assert!(s.search(json!(["same", "wrong", "collision"])).is_empty());
     assert_eq!(s.post("/ingest", http("same")).status, 200);
+    assert_eq!(s.post("/ingest", http("same")).status, 200);
+    assert_eq!(s.search(json!(["same"])).len(), 1);
     assert_eq!(s.volume(), 4);
 }
 
@@ -271,7 +281,8 @@ fn transient_errors_retry_the_original_version_without_blocking_other_files() {
 fn quota_resume_and_lost_ack_preserve_row_offsets_and_failure_objects() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("quota.db");
-    let s = Store::open(Some(&db), fixture(), true);
+    let start = || Store::open(Some(&db), fixture(), true);
+    let s = start();
     arrange(&s, "s3_ack", json!(["timeout", "rejection"]));
     let mut invalid = row("wrong");
     invalid["action"] = json!("");
@@ -292,6 +303,10 @@ fn quota_resume_and_lost_ack_preserve_row_offsets_and_failure_objects() {
     assert_eq!(effective(&db).len(), 100);
     assert_eq!(s.search(json!(["edge"]))[0]["id"], "edge");
     assert_eq!(invisible(&s), "1");
+    drop(s);
+    let s = start();
+    s.counts(0, 1);
+    assert_eq!(letters(&s, &db), committed);
     assert_eq!(advance(&s, "2026-03-01T00:01:10Z")["count"], 2);
     assert_eq!(letters(&s, &db), committed);
     assert_eq!(invisible(&s), "0");
@@ -398,11 +413,12 @@ fn broken_csv_framing_is_one_file_failure_before_any_rows_commit() {
     {
         s.put(&format!("bad{i}.csv"), &format!("{prefix}{suffix}"));
     }
-    s.put(
-        "ok.csv",
-        &format!("{prefix}\"comma, \"\"quoted\"\"\nline\""),
-    );
-    s.drain(4);
+    // The following good file reuses both keys. Inspect the failed files
+    // first so deduplication cannot hide an early commit of the first row.
+    s.drain(3);
+    s.counts(0, 0);
+    assert_eq!(s.volume(), 0);
+    assert!(s.search(json!(["first", "second"])).is_empty());
     let records = letters(&s, &db);
     assert_eq!(records.len(), 3);
     assert!(
@@ -410,9 +426,92 @@ fn broken_csv_framing_is_one_file_failure_before_any_rows_commit() {
             .iter()
             .all(|(_, v)| v["row"].is_null() && v["reason"] == "parse")
     );
+    s.put(
+        "ok.csv",
+        &format!("{prefix}\"comma, \"\"quoted\"\"\nline\""),
+    );
+    s.drain(1);
+    assert_eq!(letters(&s, &db), records);
     assert_eq!(s.volume(), 2);
     assert_eq!(
         effective(&db)[1]["properties"]["label"],
         "comma, \"quoted\"\nline"
     );
+}
+
+// STORAGE-05. A timed-out read must leave all 100 slots available to HTTP.
+// Its retry gets no slots until the next UTC minute, despite a 5s read delay.
+#[test]
+fn read_timeout_preserves_the_full_http_window() {
+    let s = Store::open(None, fixture(), true);
+    arrange(&s, "s3_read", json!(["timeout"]));
+    s.put("usage.jsonl", &row("delayed").to_string());
+    s.drain(1);
+    s.counts(0, 1);
+    assert_eq!(s.volume(), 0);
+    let events = (0..100)
+        .map(|i| http(&format!("api{i}"))["events"][0].clone())
+        .collect::<Vec<_>>();
+    let accepted = s.post("/ingest", json!({"events":events}));
+    assert_eq!(accepted.status, 200);
+    assert_eq!(accepted.body, json!({"validation_failed":[]}));
+    assert_eq!(s.volume(), 100);
+    let blocked = s.post("/ingest", http("blocked"));
+    assert_eq!(blocked.status, 429);
+    assert_eq!(
+        blocked.body,
+        json!({"status":429,
+        "type":"https://docs.withorb.com/reference/error-responses#429-too-many-requests",
+        "title":"Rate limit exceeded","detail":"Rate limit exceeded"})
+    );
+    let ids = json!(["blocked", "delayed"]);
+    assert!(s.search(ids.clone()).is_empty());
+    let retry = advance(&s, "2026-03-01T00:00:05Z");
+    assert_eq!(retry["count"], 1);
+    assert_eq!(retry["next_due"], "2026-03-01T00:01:00Z");
+    s.counts(0, 1);
+    advance(&s, "2026-03-01T00:00:59.999999999Z");
+    assert!(s.search(ids.clone()).is_empty());
+    assert_eq!(s.volume(), 100);
+    assert_eq!(advance(&s, "2026-03-01T00:01:00Z")["count"], 1);
+    s.counts(0, 0);
+    let hits = s.search(ids);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["id"], "delayed");
+    assert_eq!(s.volume(), 101);
+}
+
+// Reject the actual commit that would persist both a report and a failure.
+// The original notification and quota must survive together for the next drain.
+#[test]
+fn aborted_delivery_rolls_back_reports_letters_quota_and_ack() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("abort.db");
+    let s = Store::open(Some(&db), fixture(), true);
+    s.put("mixed.jsonl", &format!("null\n{}", batch(99)));
+    let messages = s.peek();
+    let id = message_id(&messages[0]);
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.execute_batch(
+        "CREATE TRIGGER reject_delivery BEFORE UPDATE OF state ON twin_v1
+        WHEN instr(CAST(new.state AS TEXT), 'fail-bucket/') > 0
+        BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+    )
+    .unwrap();
+    let result = s.c.call(json!({"op":"drain","limit":100}));
+    sql.execute_batch("DROP TRIGGER reject_delivery").unwrap();
+    assert_eq!(result, json!({"error":"control_rejected"}));
+    s.counts(1, 0);
+    assert_eq!(message_id(&s.peek()[0]), id);
+    assert_eq!(s.volume(), 0);
+    assert!(letters(&s, &db).is_empty());
+    s.drain(1);
+    s.counts(0, 0);
+    assert_eq!(s.volume(), 99);
+    let records = letters(&s, &db);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].1["message_id"], id);
+    assert_eq!(records[0].1["row"], 1);
+    assert_eq!(s.post("/ingest", http("blocked")).status, 429);
+    assert!(s.search(json!(["blocked"])).is_empty());
 }

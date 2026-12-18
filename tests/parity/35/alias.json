@@ -1,0 +1,352 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers",
+        "headers": {
+          "idempotency-key": "ada-create"
+        },
+        "body": {
+          "name": "Ada",
+          "email": "a@example.invalid",
+          "external_customer_id": "a/b%2F+?"
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {
+          "idempotency-key": "ada-create"
+        },
+        "body": {
+          "accounting_sync_configuration": null,
+          "additional_emails": [],
+          "auto_collection": false,
+          "auto_issuance": null,
+          "automatic_tax_enabled": false,
+          "balance": "0.00",
+          "billing_address": null,
+          "billing_entity_id": null,
+          "created_at": "2026-03-01T00:00:00Z",
+          "currency": null,
+          "default_payment_method": null,
+          "email": "a@example.invalid",
+          "email_delivery": false,
+          "exempt_from_automated_tax": null,
+          "external_customer_id": "a/b%2F+?",
+          "hierarchy": {
+            "children": [],
+            "parent": null
+          },
+          "id": "{{customer}}",
+          "metadata": {},
+          "name": "Ada",
+          "payment_configuration": null,
+          "payment_provider": null,
+          "payment_provider_id": null,
+          "portal_url": "https://portal.invalid/ba7808196e534f9a2b4e931d544b503fff1d7c962e95ba79427f6d8faa2e0b9a",
+          "reporting_configuration": null,
+          "shipping_address": null,
+          "tax_id": null,
+          "tax_ids": [],
+          "timezone": "UTC"
+        }
+      },
+      "bind": {
+        "/body/id": "{{customer}}"
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/external_customer_id/a%2Fb%252F%2B%3F",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "accounting_sync_configuration": null,
+          "additional_emails": [],
+          "auto_collection": false,
+          "auto_issuance": null,
+          "automatic_tax_enabled": false,
+          "balance": "0.00",
+          "billing_address": null,
+          "billing_entity_id": null,
+          "created_at": "2026-03-01T00:00:00Z",
+          "currency": null,
+          "default_payment_method": null,
+          "email": "a@example.invalid",
+          "email_delivery": false,
+          "exempt_from_automated_tax": null,
+          "external_customer_id": "a/b%2F+?",
+          "hierarchy": {
+            "children": [],
+            "parent": null
+          },
+          "id": "{{customer}}",
+          "metadata": {},
+          "name": "Ada",
+          "payment_configuration": null,
+          "payment_provider": null,
+          "payment_provider_id": null,
+          "portal_url": "https://portal.invalid/ba7808196e534f9a2b4e931d544b503fff1d7c962e95ba79427f6d8faa2e0b9a",
+          "reporting_configuration": null,
+          "shipping_address": null,
+          "tax_id": null,
+          "tax_ids": [],
+          "timezone": "UTC"
+        }
+      }
+    },
+    {
+      "offset_seconds": 1,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers",
+        "headers": {
+          "idempotency-key": "ada-create"
+        },
+        "body": {
+          "name": "Grace",
+          "email": "a@example.invalid",
+          "external_customer_id": "a/b%2F+?"
+        }
+      },
+      "reply": {
+        "status": 409,
+        "headers": {
+          "idempotency-key": "ada-create"
+        },
+        "body": {
+          "status": 409,
+          "type": "https://docs.withorb.com/reference/error-responses#409-resource-conflict",
+          "title": "Request key already in use",
+          "detail": "Request key already in use"
+        }
+      }
+    },
+    {
+      "offset_seconds": 1,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "data": [
+            {
+              "accounting_sync_configuration": null,
+              "additional_emails": [],
+              "auto_collection": false,
+              "auto_issuance": null,
+              "automatic_tax_enabled": false,
+              "balance": "0.00",
+              "billing_address": null,
+              "billing_entity_id": null,
+              "created_at": "2026-03-01T00:00:00Z",
+              "currency": null,
+              "default_payment_method": null,
+              "email": "a@example.invalid",
+              "email_delivery": false,
+              "exempt_from_automated_tax": null,
+              "external_customer_id": "a/b%2F+?",
+              "hierarchy": {
+                "children": [],
+                "parent": null
+              },
+              "id": "{{customer}}",
+              "metadata": {},
+              "name": "Ada",
+              "payment_configuration": null,
+              "payment_provider": null,
+              "payment_provider_id": null,
+              "portal_url": "https://portal.invalid/ba7808196e534f9a2b4e931d544b503fff1d7c962e95ba79427f6d8faa2e0b9a",
+              "reporting_configuration": null,
+              "shipping_address": null,
+              "tax_id": null,
+              "tax_ids": [],
+              "timezone": "UTC"
+            }
+          ],
+          "pagination_metadata": {
+            "has_more": false,
+            "next_cursor": null
+          }
+        }
+      }
+    },
+    {
+      "offset_seconds": 2,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers",
+        "headers": {
+          "idempotency-key": "ada-create"
+        },
+        "body": {
+          "name": "Ada",
+          "email": "a@example.invalid",
+          "external_customer_id": "a/b%2F+?"
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {
+          "idempotency-key": "ada-create",
+          "idempotent-replayed": "true"
+        },
+        "body": {
+          "accounting_sync_configuration": null,
+          "additional_emails": [],
+          "auto_collection": false,
+          "auto_issuance": null,
+          "automatic_tax_enabled": false,
+          "balance": "0.00",
+          "billing_address": null,
+          "billing_entity_id": null,
+          "created_at": "2026-03-01T00:00:00Z",
+          "currency": null,
+          "default_payment_method": null,
+          "email": "a@example.invalid",
+          "email_delivery": false,
+          "exempt_from_automated_tax": null,
+          "external_customer_id": "a/b%2F+?",
+          "hierarchy": {
+            "children": [],
+            "parent": null
+          },
+          "id": "{{customer}}",
+          "metadata": {},
+          "name": "Ada",
+          "payment_configuration": null,
+          "payment_provider": null,
+          "payment_provider_id": null,
+          "portal_url": "https://portal.invalid/ba7808196e534f9a2b4e931d544b503fff1d7c962e95ba79427f6d8faa2e0b9a",
+          "reporting_configuration": null,
+          "shipping_address": null,
+          "tax_id": null,
+          "tax_ids": [],
+          "timezone": "UTC"
+        }
+      }
+    },
+    {
+      "offset_seconds": 2,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "accounting_sync_configuration": null,
+          "additional_emails": [],
+          "auto_collection": false,
+          "auto_issuance": null,
+          "automatic_tax_enabled": false,
+          "balance": "0.00",
+          "billing_address": null,
+          "billing_entity_id": null,
+          "created_at": "2026-03-01T00:00:00Z",
+          "currency": null,
+          "default_payment_method": null,
+          "email": "a@example.invalid",
+          "email_delivery": false,
+          "exempt_from_automated_tax": null,
+          "external_customer_id": "a/b%2F+?",
+          "hierarchy": {
+            "children": [],
+            "parent": null
+          },
+          "id": "{{customer}}",
+          "metadata": {},
+          "name": "Ada",
+          "payment_configuration": null,
+          "payment_provider": null,
+          "payment_provider_id": null,
+          "portal_url": "https://portal.invalid/ba7808196e534f9a2b4e931d544b503fff1d7c962e95ba79427f6d8faa2e0b9a",
+          "reporting_configuration": null,
+          "shipping_address": null,
+          "tax_id": null,
+          "tax_ids": [],
+          "timezone": "UTC"
+        }
+      }
+    },
+    {
+      "offset_seconds": 2,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "data": [
+            {
+              "accounting_sync_configuration": null,
+              "additional_emails": [],
+              "auto_collection": false,
+              "auto_issuance": null,
+              "automatic_tax_enabled": false,
+              "balance": "0.00",
+              "billing_address": null,
+              "billing_entity_id": null,
+              "created_at": "2026-03-01T00:00:00Z",
+              "currency": null,
+              "default_payment_method": null,
+              "email": "a@example.invalid",
+              "email_delivery": false,
+              "exempt_from_automated_tax": null,
+              "external_customer_id": "a/b%2F+?",
+              "hierarchy": {
+                "children": [],
+                "parent": null
+              },
+              "id": "{{customer}}",
+              "metadata": {},
+              "name": "Ada",
+              "payment_configuration": null,
+              "payment_provider": null,
+              "payment_provider_id": null,
+              "portal_url": "https://portal.invalid/ba7808196e534f9a2b4e931d544b503fff1d7c962e95ba79427f6d8faa2e0b9a",
+              "reporting_configuration": null,
+              "shipping_address": null,
+              "tax_id": null,
+              "tax_ids": [],
+              "timezone": "UTC"
+            }
+          ],
+          "pagination_metadata": {
+            "has_more": false,
+            "next_cursor": null
+          }
+        }
+      }
+    }
+  ]
+}

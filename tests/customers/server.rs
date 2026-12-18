@@ -151,7 +151,23 @@ impl Server {
     }
 
     pub fn edit(&self, path: &str, body: Value) -> Reply {
-        self.send("PUT", path, body, &[])
+        let reply = self.send("PUT", path, body, &[]);
+        if reply.status == 200 {
+            let other = match reply.body["external_customer_id"].as_str() {
+                Some(alias) if !path.starts_with("/customers/external_customer_id/") => {
+                    let segment = percent_encoding::utf8_percent_encode(
+                        alias,
+                        percent_encoding::NON_ALPHANUMERIC,
+                    );
+                    format!("/customers/external_customer_id/{segment}")
+                }
+                _ => self::path(&reply.body),
+            };
+            let read = self.get(&other);
+            assert_eq!(read.status, 200, "{other}");
+            assert_eq!(read.body, reply.body, "{other}");
+        }
+        reply
     }
 
     pub fn delete(&self, path: &str) -> Reply {
@@ -174,6 +190,13 @@ pub fn path(row: &Value) -> String {
 pub fn problem(reply: Reply, status: u16, kind: &str) {
     assert_eq!(reply.status, status, "{reply:?}");
     assert_eq!(reply.body["status"], status);
+    if kind == "request-validation-errors" {
+        assert!(
+            reply.body["validation_errors"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+        );
+    }
     assert_eq!(
         reply.body["type"],
         format!("https://docs.withorb.com/reference/error-responses#{status}-{kind}")

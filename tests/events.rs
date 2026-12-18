@@ -70,6 +70,158 @@ fn search(t: &Twin, ids: Value) -> Value {
     data(post(t, "/events/search", json!({"event_ids":ids}), &[]))
 }
 
+fn calls() -> Value {
+    json!({"event_name":"calls","external_customer_id":"a","timestamp":AT,
+        "idempotency_key":"E1","properties":{"units":4,"region":"004","paid":true}})
+}
+
+#[test]
+fn late_unresolved_calls_land_once_in_february_after_subscription_creation() {
+    let c = start(
+        None,
+        "synthetic",
+        "test",
+        json!({"clock":"2026-03-01T00:15:00Z"}),
+    );
+    let t = &c.twin;
+    let create = |path: &str, body| {
+        let r = post(t, path, body, &[]);
+        assert_eq!(r.status, 201, "{path} {r:?}");
+        r.body
+    };
+    let item = create("/items", json!({"name":"Requests"}));
+    let metric = create(
+        "/metrics",
+        json!({"name":"Calls","item_id":item["id"],"description":null,
+        "sql":"SELECT SUM(units) FROM events WHERE event_name = 'calls'"}),
+    );
+    let plan = create(
+        "/plans",
+        json!({"name":"Metered","currency":"USD","prices":[{"price":{
+            "name":"Calls","item_id":item["id"],"billable_metric_id":metric["id"],
+            "currency":"USD","cadence":"monthly","model_type":"unit","unit_config":{"unit_amount":"0.25"}
+        }}]}),
+    );
+
+    let alias = "/customers/external_customer_id/a";
+    assert_eq!(t.get(alias).status, 404);
+    assert_eq!(search(t, json!(["E1"])), json!([]));
+    let upload = post(
+        t,
+        "/ingest",
+        json!({"events":[calls()]}),
+        &[("Dry-Run", "True")],
+    );
+    accepted(&upload);
+    assert!(!upload.headers.contains_key("orb-dry-run"));
+    let original = json!([{"id":"E1","external_customer_id":"a","customer_id":null,
+        "timestamp":AT,"event_name":"calls","properties":calls()["properties"],"deprecated":false}]);
+    assert_eq!(search(t, json!(["E1"])), original);
+    assert_eq!(search(t, json!(["e1"])), json!([]));
+    assert_eq!(t.get(alias).status, 404);
+    let volume = "/events/volume?timeframe_start=2026-02-28T23:15:00Z&limit=1";
+    let first = t.get(volume);
+    assert_eq!(first.status, 200);
+    assert_eq!(
+        first.body["data"],
+        json!([{"timeframe_start":"2026-03-01T00:00:00Z",
+        "timeframe_end":"2026-03-01T01:00:00Z","count":0}])
+    );
+    assert_eq!(first.body["pagination_metadata"]["has_more"], true);
+    let cursor = first.body["pagination_metadata"]["next_cursor"]
+        .as_str()
+        .unwrap();
+    let last = t.get(&format!("{volume}&cursor={cursor}"));
+    assert_eq!(last.status, 200);
+    assert_eq!(
+        last.body,
+        json!({"data":[{"timeframe_start":"2026-02-28T23:00:00Z",
+        "timeframe_end":"2026-03-01T00:00:00Z","count":1}],
+        "pagination_metadata":{"has_more":false,"next_cursor":null}})
+    );
+
+    let customer = create(
+        "/customers",
+        json!({"name":"A","email":"a@example.invalid",
+        "external_customer_id":"a","timezone":"UTC"}),
+    );
+    assert_eq!(t.get(alias).body["id"], customer["id"]);
+    assert_eq!(search(t, json!(["E1"])), original);
+    let february = "2026-02-01T00:00:00Z";
+    let march = "2026-03-01T00:00:00Z";
+    let sub = create(
+        "/subscriptions",
+        json!({"external_customer_id":"a",
+        "plan_id":plan["id"],"start_date":february}),
+    );
+    assert_eq!(sub["current_billing_period_start_date"], march);
+    let id = sub["id"].as_str().unwrap();
+    let check_usage = |from: &str, until: &str, units: u32| {
+        let rows = data(t.get(&format!(
+            "/subscriptions/{id}/usage?timeframe_start={from}&timeframe_end={until}"
+        )));
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["billable_metric"]["id"], metric["id"]);
+        assert_eq!(
+            rows[0]["usage"],
+            json!([{"timeframe_start":from,"timeframe_end":until,"quantity":units}])
+        );
+    };
+    let check_periods = || {
+        check_usage(february, march, 4);
+        check_usage(march, "2026-04-01T00:00:00Z", 0);
+        let costs = data(t.get(&format!(
+            "/subscriptions/{id}/costs?timeframe_start=2026-02-28T00:00:00Z&timeframe_end=2026-03-02T00:00:00Z"
+        )));
+        assert_eq!(costs.as_array().unwrap().len(), 2);
+        // Default cumulative costs start at the billing boundary, even when
+        // the requested range begins on the final day of February.
+        for (day, from, until, units, total) in [
+            (&costs[0], february, march, 4, "1.00"),
+            (&costs[1], march, "2026-03-02T00:00:00Z", 0, "0.00"),
+        ] {
+            assert_eq!(day["timeframe_start"], from);
+            assert_eq!(day["timeframe_end"], until);
+            assert_eq!(day["total"], total);
+            let lines = day["per_price_costs"].as_array().unwrap();
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0]["price"]["currency"], "USD");
+            assert_eq!(lines[0]["quantity"], units);
+        }
+        assert_eq!(search(t, json!(["E1"])), original);
+    };
+    check_periods();
+    let mut sibling = calls();
+    sibling["idempotency_key"] = json!("sibling");
+    let mut invalid = calls();
+    invalid["idempotency_key"] = json!("invalid");
+    invalid["properties"]["units"] = Value::Null;
+    let rejected = ingest(t, json!([sibling, invalid]), "mixed");
+    problem(&rejected, 400, "request-validation-errors");
+    assert_eq!(search(t, json!(["sibling", "invalid"])), json!([]));
+    check_periods();
+    accepted(&ingest(t, json!([calls()]), "retry"));
+    check_periods();
+    let mut changed = calls();
+    changed["properties"]["units"] = json!(200);
+    problem(
+        &ingest(t, json!([changed]), "retry"),
+        409,
+        "resource-conflict",
+    );
+    check_periods();
+    let replay = ingest(t, json!([calls()]), "retry");
+    accepted(&replay);
+    assert_eq!(replay.headers["idempotent-replayed"], "true");
+    check_periods();
+    // Twin policy across requests: the first report wins even if only
+    // the quantity changes and the HTTP key is new.
+    let duplicate = ingest(t, json!([changed]), "fresh");
+    accepted(&duplicate);
+    assert!(!duplicate.headers.contains_key("idempotent-replayed"));
+    check_periods();
+}
+
 #[test]
 fn separate_reporters_race_retry_and_restart_keep_one_original() {
     let dir = tempfile::tempdir().unwrap();
@@ -77,47 +229,64 @@ fn separate_reporters_race_retry_and_restart_keep_one_original() {
     let open = || start(Some(&db), "synthetic", "test", json!({}));
     let a = open();
     let b = open();
-    let rows = json!([event("Report-A")]);
+    let rows = json!([calls(), event("b-only")]);
+    let other = json!([event("a-only"), calls()]);
     let barrier = Barrier::new(2);
-    let send = |t: &Twin, key: &str| {
+    let send = |t: &Twin, batch: &Value, key: &str| {
         barrier.wait();
-        ingest(t, rows.clone(), key)
+        ingest(t, batch.clone(), key)
     };
     thread::scope(|scope| {
         // Simulate a lost acknowledgment by discarding the second response.
-        let lost = scope.spawn(|| drop(send(&b.twin, "two")));
-        accepted(&send(&a.twin, "one"));
+        let lost = scope.spawn(|| drop(send(&b.twin, &rows, "two")));
+        accepted(&send(&a.twin, &other, "one"));
         lost.join().unwrap();
     });
+    let ids = json!(["E1", "a-only", "b-only"]);
+    let before = search(&a.twin, ids.clone());
+    assert_eq!(before.as_array().unwrap().len(), 3);
+    assert_eq!(before[0]["properties"], calls()["properties"]);
+    assert_eq!(before[1]["id"], "a-only");
+    assert_eq!(before[2]["id"], "b-only");
+    assert_eq!(data(a.twin.get(VOLUME))[0]["count"], 3);
     drop((a, b));
     let c = open();
     let t = &c.twin;
     let retry = ingest(t, rows.clone(), "two");
     accepted(&retry);
     assert_eq!(retry.headers["idempotent-replayed"], "true");
+    assert_eq!(search(t, ids.clone()), before);
     accepted(&ingest(t, rows.clone(), "three"));
+    assert_eq!(search(t, ids.clone()), before);
     let mut changed = rows.clone();
+    changed[0]["properties"]["units"] = json!(200);
+    problem(&ingest(t, changed.clone(), "two"), 409, "resource-conflict");
+    assert_eq!(search(t, ids.clone()), before);
     changed[0]["external_customer_id"] = json!("Another");
-    changed[0]["properties"]["quantity"] = json!(200);
-    problem(&ingest(t, changed.clone(), "one"), 409, "resource-conflict");
     accepted(&ingest(t, changed.clone(), "four"));
-    assert_eq!(search(t, json!(["report-A"])), json!([]));
-    let original = search(t, json!(["Report-A", "Report-A"]));
+    assert_eq!(search(t, ids.clone()), before);
+    drop(c);
+    let c = open();
+    let t = &c.twin;
+    assert_eq!(search(t, ids.clone()), before);
+    let original = search(t, json!(["E1", "E1"]));
     assert_eq!(
         original,
-        json!([{"id":"Report-A","customer_id":null,"external_customer_id":ALIAS,
-        "event_name":"request completed","timestamp":AT,"properties":rows[0]["properties"],"deprecated":false}])
+        json!([{"id":"E1","customer_id":null,"external_customer_id":"a",
+        "event_name":"calls","timestamp":AT,"properties":rows[0]["properties"],"deprecated":false}])
     );
     assert_eq!(
         data(t.get(VOLUME)),
-        json!([{"timeframe_start":"2026-02-28T23:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","count":1}])
+        json!([{"timeframe_start":"2026-02-28T23:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","count":3}])
     );
     c.ok(json!({"op":"advance","to":"2026-03-03T00:00:00Z"}));
-    changed[0]["timestamp"] = json!("2026-03-02T23:30:00Z");
-    let expired = ingest(t, changed, "one");
+    for row in changed.as_array_mut().unwrap() {
+        row["timestamp"] = json!("2026-03-02T23:30:00Z");
+    }
+    let expired = ingest(t, changed, "two");
     accepted(&expired);
     assert!(!expired.headers.contains_key("idempotent-replayed"));
-    assert_eq!(search(t, json!(["Report-A"])), original);
+    assert_eq!(search(t, ids), before);
     assert_eq!(
         data(t.get("/events/volume?timeframe_start=2026-03-02T23:00:00Z"))[0]["count"],
         0
@@ -158,8 +327,16 @@ fn quota_counts_rows_across_keys_resets_at_utc_minute_and_respects_batch_cap() {
         json!({"flags":{"throttle":true},"keys":[common::KEY,"twin-other"]}),
     );
     let t = &c.twin;
+    // Reject before charging. A full 2,000 rows must still fit this minute.
+    problem(
+        &ingest(t, batch(2001, 501), "oversize"),
+        413,
+        "request-too-large",
+    );
+    assert_eq!(data(t.get(VOLUME))[0]["count"], 0);
     for i in 0..4 {
         accepted(&ingest(t, batch(i * 500, 500), &i.to_string()));
+        assert_eq!(data(t.get(VOLUME))[0]["count"], (i + 1) * 500);
     }
     let next = || {
         t.call(
@@ -182,8 +359,12 @@ fn quota_counts_rows_across_keys_resets_at_utc_minute_and_respects_batch_cap() {
     let ids = (0..500).map(|id| id.to_string()).collect::<Vec<_>>();
     assert_eq!(search(t, json!(ids)).as_array().unwrap().len(), 500);
     assert_eq!(data(t.get(VOLUME))[0]["count"], 2000);
-    c.ok(json!({"op":"advance","to":"2026-03-01T00:00:59.999999999Z"}));
-    problem(&next(), 429, "too-many-requests");
+    // Exponential virtual backoff, then probe the last instant of the window.
+    for seconds in ["04", "12", "28", "59.999999999"] {
+        c.ok(json!({"op":"advance","to":format!("2026-03-01T00:00:{seconds}Z")}));
+        problem(&next(), 429, "too-many-requests");
+        assert_eq!(search(t, json!(["2000", "2001", "2501"])), json!([]));
+    }
     c.ok(json!({"op":"advance","to":"2026-03-01T00:01:00Z"}));
     accepted(&next());
     problem(
@@ -192,10 +373,34 @@ fn quota_counts_rows_across_keys_resets_at_utc_minute_and_respects_batch_cap() {
         "request-too-large",
     );
     assert_eq!(data(t.get(VOLUME))[1]["count"], 2001);
-    assert_eq!(
-        search(t, json!(["2000", "2001"])).as_array().unwrap().len(),
-        1
+    let hits = search(t, json!(["2000", "2001", "2501"]));
+    assert_eq!(hits.as_array().unwrap().len(), 1);
+    assert_eq!(hits[0]["id"], "2000");
+}
+
+#[test]
+fn simulated_live_quota_charges_attempted_rows_before_deduplication() {
+    let c = start(
+        None,
+        "synthetic",
+        "live",
+        json!({"flags":{"throttle":true}}),
     );
+    let t = &c.twin;
+    // Repeated rows keep the snapshot small. Counting duplicate attempts is
+    // a twin policy, while the 200,000 default is from the rate limits guide.
+    let batch = json!({"events":vec![calls(); 500]});
+    for _ in 0..400 {
+        accepted(&post(t, "/ingest", batch.clone(), &[]));
+    }
+    assert_eq!(data(t.get(VOLUME))[0]["count"], 1);
+    let next = || ingest(t, json!([event("overflow")]), "retry");
+    problem(&next(), 429, "too-many-requests");
+    assert_eq!(search(t, json!(["overflow"])), json!([]));
+    c.ok(json!({"op":"advance","to":"2026-03-01T00:01:00Z"}));
+    accepted(&next());
+    assert_eq!(search(t, json!(["overflow"]))[0]["id"], "overflow");
+    assert_eq!(data(t.get(VOLUME))[1]["count"], 2);
 }
 
 #[test]
@@ -351,8 +556,15 @@ fn envelope_shape_and_customer_validation_preserve_unresolved_aliases() {
     unknown["idempotency_key"] = json!("unknown");
     let r = ingest(&t, json!([both, neither, unknown, internal]), "batch");
     problem(&r, 400, "request-validation-errors");
-    assert_eq!(r.body["validation_failed"].as_array().unwrap().len(), 3);
-    assert_eq!(search(&t, json!(["internal"])), json!([]));
+    let failures = ["both", "neither", "unknown"].map(|id| {
+        json!({"idempotency_key":id,
+            "validation_errors":["Expected one active customer ID or external ID"]})
+    });
+    assert_eq!(r.body["validation_failed"], json!(failures));
+    assert_eq!(
+        search(&t, json!(["both", "neither", "unknown", "internal"])),
+        json!([])
+    );
     for field in ["timestamp", "properties", "event_name", "idempotency_key"] {
         let mut row = event("broken");
         row.as_object_mut().unwrap().remove(field);
@@ -360,7 +572,10 @@ fn envelope_shape_and_customer_validation_preserve_unresolved_aliases() {
         problem(&r, 400, "request-validation-errors");
         if field != "idempotency_key" {
             assert_eq!(r.body["validation_failed"][0]["idempotency_key"], "broken");
+        } else {
+            assert_eq!(r.body["validation_failed"], json!([]));
         }
+        assert_eq!(search(&t, json!(["broken", "internal"])), json!([]));
     }
     for (field, val) in [
         ("extra", json!(true)),
@@ -377,6 +592,7 @@ fn envelope_shape_and_customer_validation_preserve_unresolved_aliases() {
             400,
             "request-validation-errors",
         );
+        assert_eq!(search(&t, json!(["broken", "internal"])), json!([]));
     }
     for body in [
         json!({"events":[]}),
@@ -388,6 +604,7 @@ fn envelope_shape_and_customer_validation_preserve_unresolved_aliases() {
             400,
             "request-validation-errors",
         );
+        assert_eq!(search(&t, json!(["internal"])), json!([]));
     }
     problem(
         &post(
@@ -437,21 +654,6 @@ fn utc_grace_boundaries_and_search_half_open_ranges() {
     let t = &c.twin;
     let begin = "2026-02-28T12:00:00+00:00";
     let end = "2026-03-01T00:05:00Z";
-    for time in [
-        "2026-02-28T11:59:59Z",
-        "2026-03-01T00:05:01Z",
-        "2026-03-01T00:05:00.000000001Z",
-        "2026-03-01T00:05:00.0000000001Z",
-        "2026-03-01T01:00:00+01:00",
-        "2026-03-01T00:00:00-00:00",
-    ] {
-        problem(
-            &ingest(t, json!([at("lo", time)]), "time"),
-            400,
-            "request-validation-errors",
-        );
-    }
-    accepted(&ingest(t, json!([at("lo", begin), at("hi", end)]), "time"));
     let range = |start: &str, stop: &str| {
         post(
             t,
@@ -460,6 +662,24 @@ fn utc_grace_boundaries_and_search_half_open_ranges() {
             &[],
         )
     };
+    for time in [
+        "2026-02-28T11:59:59Z",
+        "2026-03-01T00:05:01Z",
+        "2026-03-01T00:05:00.000000001Z",
+        "2026-03-01T00:05:00.0000000001Z",
+        "2026-03-01T01:00:00+01:00",
+        "2026-03-01T00:00:00-00:00",
+    ] {
+        let reply = ingest(t, json!([at("lo", time)]), "time");
+        problem(&reply, 400, "request-validation-errors");
+        assert_eq!(reply.body["validation_failed"][0]["idempotency_key"], "lo");
+        // Default search ends at now and would miss a persisted future row.
+        assert_eq!(
+            data(range("2026-02-28T11:00:00Z", "2026-03-01T01:00:00Z")),
+            json!([])
+        );
+    }
+    accepted(&ingest(t, json!([at("lo", begin), at("hi", end)]), "time"));
     let found = data(range(begin, end));
     assert_eq!(found.as_array().unwrap().len(), 1);
     assert_eq!(found[0]["id"], "lo");
@@ -478,6 +698,8 @@ fn utc_grace_boundaries_and_search_half_open_ranges() {
         );
     }
     assert_eq!(search(t, json!(vec!["lo"; 500])), found);
+    c.ok(json!({"op":"advance","to":"2026-03-07T12:00:00Z"}));
+    assert_eq!(search(t, json!(["lo"])), found);
     c.ok(json!({"op":"advance","to":"2026-03-07T12:00:00.000000001Z"}));
     assert_eq!(search(t, json!(["lo"])), json!([]));
     assert_eq!(data(range(begin, end)), found);
@@ -597,6 +819,7 @@ fn isolation_read_only_search_and_trial_quota() {
             429,
             "too-many-requests",
         );
+        assert_eq!(search(t, json!(["100"])), json!([]));
         let read = |path, body| {
             t.call(
                 path,

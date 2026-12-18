@@ -297,6 +297,7 @@ fn stripe_issue_zero_net_zero_and_net_one() {
             .unwrap();
         assert_eq!(decision["local_email"], false);
         assert_eq!(decision["local_collection"], false);
+        assert_eq!(s.get(&format!("/invoices/{}", id(&doc))), doc);
         drain(&s);
         if amount == "0" {
             assert!(decision["operation"].is_null());
@@ -432,6 +433,8 @@ fn netsuite_acceptance_survives_restart_and_links_one_application() {
 
 #[path = "providers/corrections.rs"]
 mod corrections;
+#[path = "providers/parity_52.rs"]
+mod parity_52;
 #[path = "providers/receipts.rs"]
 mod receipts;
 #[path = "providers/transfers.rs"]
@@ -483,6 +486,11 @@ fn mapping_preflight_rejection_operator_retry_and_custom_due_date() {
     assert_eq!(synced["status"], "synced");
     assert_eq!(synced["sync_failed_at"], failed["sync_failed_at"]);
     assert_eq!(read(&s).jobs[&key].attempts.len(), 2);
+    assert_eq!(read(&s).records.len(), 1);
+    assert_eq!(events(&s, "invoice.sync_failed").len(), 1);
+    let successes = events(&s, "invoice.sync_succeeded");
+    assert_eq!(successes.len(), 1);
+    assert_eq!(successes[0]["invoice"], synced);
     assert!(
         s.control(json!({"op":"inspect","query":{"correlation":key}}))["outbox"]
             .as_array()
@@ -804,6 +812,13 @@ fn tax_report_reversal_and_declined_then_accepted_charge_export_separately() {
         204,
     );
     let (doc, _) = invoice(&s, &c, "20", 0, true);
+    let path = format!("/invoices/{}", id(&doc));
+    let declined = s.get(&path);
+    assert_eq!(declined["status"], "issued");
+    assert_eq!(declined["payment_attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(declined["payment_attempts"][0]["succeeded"], false);
+    assert_eq!(declined["total"], "16.50");
+    assert_eq!(declined["sync_failed_at"], Value::Null);
     let paid = s
         .call(
             "POST",
@@ -815,22 +830,29 @@ fn tax_report_reversal_and_declined_then_accepted_charge_export_separately() {
         .body;
     assert_eq!(paid["status"], "paid");
     assert_eq!(paid["payment_attempts"].as_array().unwrap().len(), 2);
+    assert_eq!(s.get(&path), paid);
+    assert_eq!(paid["payment_attempts"][1], declined["payment_attempts"][0]);
     let note=s.post("/credit_notes",json!({"reason":"order_change","line_items":[{"invoice_line_item_id":doc["line_items"][0]["id"],"amount":"2.00"}]}));
+    assert_eq!(note["total"], "2.20");
+    assert_eq!(s.get(&path)["credit_notes"][0]["id"], note["id"]);
     let q = read(&s);
     assert_eq!(q.jobs.len(), 5);
     assert_eq!(q.records.len(), 4);
-    assert_eq!(
-        q.record(&operation(&s, Kind::TaxReversal, id(&note)))
-            .unwrap()
-            .request["reversal"]["amount"],
-        "0.20"
-    );
-    assert_eq!(
-        q.record(&operation(&s, Kind::TaxCalculation, id(&doc)))
-            .unwrap()
-            .response["lines"][0]["tax"],
-        "1.50"
-    );
+    let calculation = q
+        .record(&operation(&s, Kind::TaxCalculation, id(&doc)))
+        .unwrap();
+    let report = q.record(&operation(&s, Kind::TaxReport, id(&doc))).unwrap();
+    let credit = q
+        .record(&operation(&s, Kind::TaxReversal, id(&note)))
+        .unwrap();
+    assert_eq!(calculation.response["lines"][0]["tax"], "1.50");
+    assert_eq!(report.request["calculation"], calculation.id);
+    assert_eq!(credit.request["original_transaction"], report.id);
+    let reversal = &credit.request["reversal"];
+    assert_eq!(reversal["invoice_id"], doc["id"]);
+    assert_eq!(reversal["context"], report.request["context"]);
+    assert_eq!(reversal["context"]["lines"][0]["amount"], "15.00");
+    assert_eq!(reversal["amount"], "0.20");
     let models = ["payment_attempt", "payment_application"];
     action(
         &s,

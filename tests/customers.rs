@@ -13,10 +13,53 @@ use serde_json::{Value, json};
 use server::{Server, body, path, problem};
 
 #[test]
+fn minimal_customer_and_rejected_creates_leave_exact_list() {
+    let s = Server::new(
+        None,
+        "synthetic",
+        "test",
+        json!({"timezone":"Europe/Madrid"}),
+    );
+    let ada = json!({"name":"Ada","email":"a@example.invalid"});
+    let row = s.create(ada.clone());
+    assert!(row["id"].as_str().is_some_and(|id| !id.is_empty()));
+    assert_eq!(row["timezone"], "Europe/Madrid");
+    assert_eq!(row["balance"], "0.00");
+    assert_eq!(row["metadata"], json!({}));
+    assert_eq!(row["hierarchy"], json!({"parent":null,"children":[]}));
+    let read = s.get(&path(&row));
+    assert_eq!(read.status, 200);
+    assert_eq!(read.body, row);
+    let before = s.get("/customers").body;
+    assert_eq!(before["data"], json!([row]));
+    for (field, value) in [
+        ("name", json!("")),
+        ("name", json!("a".repeat(501))),
+        ("email", json!("broken")),
+        ("unknown", json!(true)),
+    ] {
+        let mut invalid = ada.clone();
+        invalid[field] = value;
+        problem(
+            s.send("POST", "/customers", invalid, &[]),
+            400,
+            "request-validation-errors",
+        );
+        assert_eq!(s.get("/customers").body, before);
+        assert_eq!(s.events().len(), 1);
+    }
+    let shared = s.create(json!({"name":"é".repeat(500),"email":ada["email"]}));
+    assert_ne!(shared["id"], row["id"]);
+    assert_eq!(shared["email"], row["email"]);
+    assert_eq!(s.get(&path(&shared)).body, shared);
+}
+
+#[test]
 fn alias_decoded_once_metadata_merge_and_committed_changes() {
     let s = Server::start();
     let alias = "/customers/external_customer_id/a%2Fb%252F%2B%3F";
-    let fields = json!({"external_customer_id":"a/b%2F+?","metadata":{"a":"keep","b":"old","c":"old","missing":null}});
+    let fields =
+        json!({"external_customer_id":"a/b%2F+?","metadata":{"a":"keep","b":"old","missing":null}});
     let dry = s.send(
         "POST",
         "/customers",
@@ -28,11 +71,14 @@ fn alias_decoded_once_metadata_merge_and_committed_changes() {
     assert!(s.events().is_empty());
     problem(s.get(alias), 404, "resource-not-found");
     let row = s.create(fields.clone());
-    assert_eq!(row, dry.body);
+    let mut preview = dry.body;
+    assert!(preview["portal_url"] != row["portal_url"]);
+    preview["portal_url"] = row["portal_url"].clone();
+    assert!(row == preview);
     let id = path(&row);
     assert_eq!(row["timezone"], "UTC");
     assert_eq!(row["balance"], "0.00");
-    assert_eq!(row["metadata"], json!({"a":"keep","b":"old","c":"old"}));
+    assert_eq!(row["metadata"], json!({"a":"keep","b":"old"}));
     assert_eq!(s.get(alias).body, row);
     problem(
         s.get("/customers/external_customer_id/a%2Fb%2F%2B%3F"),
@@ -44,7 +90,7 @@ fn alias_decoded_once_metadata_merge_and_committed_changes() {
         400,
         "duplicate-resource-creation",
     );
-    let change = json!({"metadata":{"b":"new","c":null}});
+    let change = json!({"metadata":{"b":null,"c":"new"}});
     let edited = s.send(
         "PUT",
         alias,
@@ -52,7 +98,7 @@ fn alias_decoded_once_metadata_merge_and_committed_changes() {
         &[("Idempotency-Key", "ignored")],
     );
     assert_eq!(edited.status, 200);
-    assert_eq!(edited.body["metadata"], json!({"a":"keep","b":"new"}));
+    assert_eq!(edited.body["metadata"], json!({"a":"keep","c":"new"}));
     assert_eq!(s.get(&id).body, edited.body);
     assert_eq!(s.edit(alias, change).body, edited.body);
     assert_eq!(
@@ -68,9 +114,26 @@ fn alias_decoded_once_metadata_merge_and_committed_changes() {
         json!({})
     );
     assert_eq!(s.get(alias).body["metadata"], json!({}));
+    let before = s.get(&id).body;
+    for (key, value) in [
+        ("timezone", "Europe/Madrid"),
+        ("id", "other"),
+        ("balance", "3.45"),
+    ] {
+        let invalid = json!({"name":"rejected",(key):value});
+        problem(s.edit(alias, invalid), 400, "request-validation-errors");
+        assert_eq!(s.get(&id).body, before);
+        assert_eq!(s.events().len(), 3);
+    }
     problem(s.delete(alias), 404, "url-not-found");
     let other = s.create(json!({"external_customer_id":"A/b%2F+?"}));
     assert_ne!(other["id"], row["id"]);
+    assert_eq!(
+        s.get("/customers/external_customer_id/A%2Fb%252F%2B%3F")
+            .body,
+        other
+    );
+    assert_eq!(s.get(alias).body, before);
 }
 
 #[test]
@@ -250,10 +313,6 @@ fn one_time_fields_contacts_tax_and_account_defaults() {
         json!({"name":null}),
         json!({"email":null}),
         json!({"email":"no"}),
-        json!({"additional_emails":cc(50)}),
-        json!({"additional_emails":["not-an-email"]}),
-        json!({"additional_emails":["a@example.invalid","a@example.invalid"]}),
-        json!({"tax_id":us,"tax_ids":[]}),
         json!({"tax_id":{"type":"ca_bn","country":"DE","value":"123"}}),
         json!({"tax_configuration":{"tax_exempt":true}}),
         json!({"tax_configuration":{"tax_provider":"avalara"}}),
@@ -267,12 +326,23 @@ fn one_time_fields_contacts_tax_and_account_defaults() {
         assert_eq!(r.status, 400, "{invalid} {r:?}");
         assert_eq!(s.get(&id).body, expected);
     }
+    for mut invalid in [
+        json!({"additional_emails":cc(50)}),
+        json!({"additional_emails":["not-an-email"]}),
+        json!({"additional_emails":["a@example.invalid","a@example.invalid"]}),
+        json!({"tax_id":us,"tax_ids":[ca]}),
+    ] {
+        invalid["name"] = json!("rejected");
+        problem(s.edit(&id, invalid), 400, "request-validation-errors");
+        assert_eq!(
+            s.get("/customers/external_customer_id/assigned").body,
+            expected
+        );
+        assert_eq!(s.events(), events);
+    }
     for invalid in [
         json!({"timezone":"Other/Fake"}),
         json!({"currency":"ZZZ"}),
-        json!({"name":"a".repeat(501)}),
-        json!({"name":""}),
-        json!({"email":"broken"}),
         json!({"payment_provider":"adyen"}),
         json!({"tax_id":us,"tax_ids":null}),
         json!({"additional_emails":cc(50)}),
@@ -309,6 +379,7 @@ fn hierarchy_is_gated_atomic_and_limited_to_one_level_and_one_hundred() {
         "feature-not-available",
     );
     assert!(off.events().is_empty());
+    assert_eq!(off.get("/customers").body["data"], json!([]));
     let s = Server::new(
         None,
         "synthetic",
@@ -316,7 +387,7 @@ fn hierarchy_is_gated_atomic_and_limited_to_one_level_and_one_hundred() {
         json!({"flags":{"customer_hierarchy":true}}),
     );
     let children: Vec<_> = (0..101)
-        .map(|_| s.create(json!({}))["id"].clone())
+        .map(|i| s.create(json!({"external_customer_id":format!("child{i}")}))["id"].clone())
         .collect();
     let parent = s.create(json!({"hierarchy":{"child_customer_ids":children[..99]}}));
     let other = s.create(json!({}));
@@ -341,30 +412,55 @@ fn hierarchy_is_gated_atomic_and_limited_to_one_level_and_one_hundred() {
             .status,
         200
     );
-    assert_eq!(
-        s.get(&last).body["hierarchy"]["parent"],
-        json!({"id":parent["id"],"external_customer_id":"parent"})
-    );
+    let parent_ref = json!({"id":parent["id"],"external_customer_id":"parent"});
+    let hundredth = s.get(&last).body;
+    assert_eq!(hundredth["hierarchy"]["parent"], parent_ref);
+    let spare_alias = "/customers/external_customer_id/child100";
+    let spare = s.get(spare_alias).body;
+    assert_eq!(spare["id"], children[100]);
+    assert_eq!(spare["hierarchy"], json!({"parent":null,"children":[]}));
     let full = s.get(&first).body;
     assert_eq!(full["hierarchy"]["children"].as_array().unwrap().len(), 100);
+    for (i, child) in children[..100].iter().enumerate() {
+        let alias = format!("child{i}");
+        let members = full["hierarchy"]["children"].as_array().unwrap();
+        assert!(members.contains(&json!({"id":child,"external_customer_id":alias})));
+        let row = s
+            .get(&format!("/customers/external_customer_id/{alias}"))
+            .body;
+        assert_eq!(row["id"], *child);
+        assert_eq!(row["hierarchy"]["parent"], parent_ref);
+    }
     let before = s.control(json!({"op":"inspect"}));
-    for (target, edit) in [
+    // Reserve an alias and link a free child before the already claimed one.
+    // The failed edit must roll back both changes.
+    let mut mixed = add(json!([children[100], children[99]]));
+    mixed["external_customer_id"] = json!("available");
+    for (target, mut edit) in [
         (&first, add(json!([children[100]]))),
-        (&second, add(json!([children[100], children[99]]))),
+        (&second, mixed),
         (&second, add(json!([parent["id"]]))),
         (&last, add(json!([children[100]]))),
         (&second, add(json!([other["id"]]))),
     ] {
+        edit["name"] = json!("rejected");
         problem(s.edit(target, edit), 400, "constraint-violation");
+        assert_eq!(s.get(&first).body, full);
+        assert_eq!(s.get(&second).body, other);
+        assert_eq!(s.get(&last).body, hundredth);
+        assert_eq!(s.get(spare_alias).body, spare);
+        problem(
+            s.get("/customers/external_customer_id/available"),
+            404,
+            "resource-not-found",
+        );
+        assert_eq!(s.control(json!({"op":"inspect"})), before);
     }
-    assert_eq!(s.get(&first).body, full);
-    assert_eq!(s.get(&second).body, other);
-    assert!(
-        s.get(&format!("/customers/{}", children[100].as_str().unwrap()))
-            .body["hierarchy"]["parent"]
-            .is_null()
+    let fresh = s.create(json!({"external_customer_id":"available"}));
+    assert_eq!(
+        s.get("/customers/external_customer_id/available").body,
+        fresh
     );
-    assert_eq!(s.control(json!({"op":"inspect"})), before);
     assert_eq!(s.delete(&last).status, 204);
     assert_eq!(
         s.edit(&first, add(json!([children[100]]))).body["hierarchy"]["children"]
@@ -373,6 +469,7 @@ fn hierarchy_is_gated_atomic_and_limited_to_one_level_and_one_hundred() {
             .len(),
         100
     );
+    assert_eq!(s.get(spare_alias).body["hierarchy"]["parent"], parent_ref);
 }
 
 #[path = "customers/deletion.rs"]
@@ -423,19 +520,20 @@ fn tied_pagination_filters_scoped_aliases_and_cursors() {
     let newest = s.create(json!({}));
     assert_eq!(s.get("/customers?limit=1").body["data"], json!([newest]));
     let t = "2026-03-01T01:00:00%2B01:00";
-    for (op, n) in [("gte", 22), ("gt", 1), ("lte", 21), ("lt", 0)] {
-        let page = s
-            .get(&format!("/customers?limit=100&created_at%5B{op}%5D={t}"))
-            .body;
-        assert_eq!(page["data"].as_array().unwrap().len(), n);
-        assert_eq!(page["pagination_metadata"]["has_more"], false);
-    }
     let exact = s
         .get(&format!(
             "/customers?limit=21&created_at[gte]={t}&created_at[lt]=2026-03-01T00:00:01Z"
         ))
         .body;
-    assert_eq!(exact["data"].as_array().unwrap().len(), 21);
+    assert_eq!(
+        exact["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ids
+    );
     assert_eq!(exact["pagination_metadata"]["next_cursor"], Value::Null);
     for query in [
         "limit=0",
@@ -449,6 +547,50 @@ fn tied_pagination_filters_scoped_aliases_and_cursors() {
             400,
             "request-validation-errors",
         );
+    }
+}
+
+#[test]
+fn each_timestamp_bound_filters_before_paging_across_ties() {
+    let s = Server::start();
+    let mut groups = Vec::new();
+    for second in 0..3 {
+        s.control(json!({"op":"advance","to":format!("2026-03-01T00:00:0{second}Z")}));
+        let mut ids = (0..3)
+            .map(|_| s.create(json!({}))["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        ids.sort_unstable_by(|a, b| b.cmp(a));
+        groups.push(ids);
+    }
+    let [older, tied, newer] = &groups[..] else {
+        unreachable!()
+    };
+    for (op, expected) in [
+        ("gte", [newer.as_slice(), tied].concat()),
+        ("gt", newer.clone()),
+        ("lte", [tied.as_slice(), older].concat()),
+        ("lt", older.clone()),
+    ] {
+        let base = format!("/customers?limit=2&created_at%5B{op}%5D=2026-03-01T01:00:01%2B01:00");
+        let mut target = base.clone();
+        for (page, chunk) in expected.chunks(2).enumerate() {
+            let r = s.get(&target);
+            assert_eq!(r.status, 200);
+            let actual: Vec<_> = r.body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(actual, chunk, "{op} page {page}");
+            let meta = &r.body["pagination_metadata"];
+            if (page + 1) * 2 < expected.len() {
+                assert_eq!(meta["has_more"], true);
+                target = format!("{base}&cursor={}", meta["next_cursor"].as_str().unwrap());
+            } else {
+                assert_eq!(*meta, json!({"has_more":false,"next_cursor":null}));
+            }
+        }
     }
 }
 
@@ -647,3 +789,6 @@ fn provider_fixtures_require_live_setup_and_customer_owned_methods() {
         })
     );
 }
+
+#[path = "customers/billing.rs"]
+mod billing;

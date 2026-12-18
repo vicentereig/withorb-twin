@@ -4,6 +4,8 @@ mod common;
 #[allow(dead_code)]
 #[path = "common/control.rs"]
 mod control;
+#[path = "ledger/parity_47.rs"]
+mod parity_47;
 #[path = "ledger/reversals.rs"]
 mod reversals;
 #[path = "ledger/server.rs"]
@@ -135,6 +137,12 @@ fn signed_cash_applies_after_tax_and_reverses_exactly_once() {
         .unwrap();
     assert_eq!(inv["credits_applied"], "30");
     assert_eq!(inv["tax"], "5.00");
+    let line = &inv["line_items"][0];
+    assert_eq!(line["subtotal"], "80.00");
+    assert_eq!(line["credits_applied"], "30");
+    assert_eq!(line["amount"], "50.00");
+    assert_eq!(line["tax_amounts"][0]["amount"], "5.00");
+    assert_eq!(line["tax_amounts"][0]["tax_rate_percentage"], "10");
     assert_eq!(inv["total"], "55.00");
     assert_eq!(inv["amount_due"], "43.00");
     assert_eq!(s.get(ALIAS)["balance"], "0.00");
@@ -142,10 +150,19 @@ fn signed_cash_applies_after_tax_and_reverses_exactly_once() {
         s.get(&format!("{c}/credits/balance?currency=USD"))["balance"],
         0
     );
-    let void = s
-        .runtime()
-        .transaction(|state| ledger::void_invoice(state, id(&inv)))
-        .unwrap();
+    let invoice = format!("/invoices/{}", id(&inv));
+    assert_eq!(s.get(&invoice), inv);
+    let cancel = format!("{invoice}/void");
+    let headers = [("Idempotency-Key", "restore-cash")];
+    let void = s.call("POST", &cancel, Value::Null, &headers, 200).body;
+    assert_eq!(void["status"], "void");
+    assert_eq!(s.get(&invoice), void);
+    let retry = s.call("POST", &cancel, Value::Null, &headers, 200);
+    assert_eq!(retry.headers["idempotent-replayed"], "true");
+    assert_eq!(retry.body, void);
+    let rejected = s.call("POST", &cancel, Value::Null, &[], 400);
+    parity_47::constraint(&rejected.body, "Invalid payment or credit operation");
+    assert_eq!(s.get(&invoice), void);
     assert!(
         s.runtime()
             .transaction(|state| ledger::void_invoice(state, id(&inv)))
@@ -253,7 +270,8 @@ fn transfer_inherits_scope_and_refund_void_reduces_once() {
         "per_unit_cost_basis":"0.25","filters":filters,"invoice_settings":{"auto_collection":false,"net_terms":30}}));
     assert_eq!(e["created_invoices"][0]["due_date"], "2026-03-30T00:00:00Z");
     let source = id(&e["credit_block"]);
-    let transfer = json!({"entry_type":"expiration_change","amount":4,"target_expiry_date":"2026-03-20","block_id":source});
+    let transfer = json!({"entry_type":"expiration_change","currency":"tokens","amount":4,"expiry_date":"2026-03-10",
+        "target_expiry_date":"2026-03-20","block_id":source});
     let before = s.control(json!({"op":"inspect"}));
     for change in [
         json!({"currency":"USD"}),
@@ -266,7 +284,13 @@ fn transfer_inherits_scope_and_refund_void_reduces_once() {
         bad.as_object_mut()
             .unwrap()
             .extend(change.as_object().unwrap().clone());
-        s.call("POST", &format!("{c}/credits/ledger_entry"), bad, &[], 400);
+        let error = s.call("POST", &format!("{c}/credits/ledger_entry"), bad, &[], 400);
+        parity_47::constraint(&error.body, "Invalid ledger operation");
+        assert_eq!(
+            s.get(&format!("{c}/credits/ledger?currency=tokens"))["data"],
+            json!([e])
+        );
+        assert_eq!(s.get(&block(&e))["balance"], 10);
     }
     s.call(
         "POST",
@@ -278,6 +302,7 @@ fn transfer_inherits_scope_and_refund_void_reduces_once() {
     assert_eq!(s.control(json!({"op":"inspect"})), before);
     let moved = s.entry(&c, transfer);
     assert_eq!(moved["credit_block"]["id"], source);
+    assert_eq!(moved["new_block_expiry_date"], "2026-03-20T00:00:00Z");
     assert_eq!(moved["starting_balance"], 10);
     assert_eq!(moved["ending_balance"], 10);
     assert_eq!(s.get(&block(&e))["balance"], 6);
@@ -293,11 +318,24 @@ fn transfer_inherits_scope_and_refund_void_reduces_once() {
     assert_eq!(target["per_unit_cost_basis"], "0.25");
     let v = s.entry(
         ALIAS,
-        json!({"entry_type":"void","amount":4,"void_reason":"refund","block_id":id(target)}),
+        json!({"entry_type":"void","currency":"tokens","amount":4,"void_reason":"refund","block_id":id(target)}),
     );
     assert_eq!(v["ending_balance"], 6);
     let log = s.get(&format!("{c}/credits/ledger?currency=tokens"));
+    assert_eq!(log["data"].as_array().unwrap().len(), 4);
+    assert_eq!(log["data"][3], e);
+    assert_eq!(log["data"][2], moved);
     assert_eq!(log["data"][0], v);
+    assert_eq!(v["entry_type"], "void");
+    assert_eq!(v["void_reason"], "refund");
+    assert_eq!(s.get(&block(&v))["balance"], 0);
+    assert_eq!(s.get(&block(&e))["balance"], 6);
+    assert_eq!(
+        s.get(&format!(
+            "{c}/credits/ledger?currency=tokens&entry_type=decrement"
+        ))["data"],
+        json!([])
+    );
     assert_eq!(log["data"][1]["entry_type"], "void_initiated");
     assert_eq!(log["data"][1]["ending_balance"], 10);
     assert_eq!(log["data"][1]["void_amount"], 4);
@@ -365,12 +403,35 @@ fn purchase_deletion_branches_and_frozen_usage_invoice() {
     let c = s.customer(NAME);
     let cust = c.trim_start_matches("/customers/");
     let p = format!("{c}/credits");
+    let invalid = s.call(
+        "POST",
+        &format!("{p}/ledger_entry"),
+        json!({"entry_type":"increment","currency":"USD","amount":10,"per_unit_cost_basis":"0.40"}),
+        &[],
+        400,
+    );
+    parity_47::constraint(&invalid.body, "Invalid ledger operation");
+    assert_eq!(
+        s.get(&format!("{p}/ledger?currency=USD"))["data"],
+        json!([])
+    );
+    assert_eq!(s.get(&format!("{p}?currency=USD"))["data"], json!([]));
+    assert_eq!(s.get("/invoices")["data"], json!([]));
     s.control(json!({"op":"checkpoint","label":"base"}));
     for status in ["draft", "issued", "paid"] {
         s.control(json!({"op":"restore","label":"base"}));
         let e=s.entry(&c,json!({"entry_type":"increment","currency":"USD","amount":10,"per_unit_cost_basis":"0.40",
             "invoice_settings":{"auto_collection":false,"mark_as_paid":status=="paid","net_terms":0,
                 "invoice_date":if status=="draft"{"2026-03-03"}else{"2026-03-01"}}}));
+        let invoice_id = id(&e["created_invoices"][0]);
+        let invoice = format!("/invoices/{invoice_id}");
+        let original = s.get(&invoice);
+        assert_eq!(original["total"], "4.00");
+        assert_eq!(
+            s.get(&format!("/invoices?status={status}"))["data"],
+            json!([original])
+        );
+        assert_eq!(s.get("/credit_notes")["data"], json!([]));
         let b = block(&e);
         let funding = format!("{b}/invoices");
         assert_eq!(s.get(&funding)["invoices"][0]["status"], status);
@@ -383,10 +444,33 @@ fn purchase_deletion_branches_and_frozen_usage_invoice() {
             &c,
             json!({"entry_type":"increment","currency":"USD","amount":12}),
         );
+        let usage = format!("/invoices/{}", id(&frozen));
+        assert_eq!(s.get(&usage), frozen);
         s.delete(&b);
-        assert_eq!(s.get(&b)["status"], "deleted");
-        assert_eq!(s.get(&b)["balance"], 0);
-        s.call("PUT", &b, json!({"metadata":{"bad":"key"}}), &[], 404);
+        assert_eq!(s.get(&usage), frozen);
+        let notes = s.get("/credit_notes");
+        if status != "paid" {
+            assert_eq!(notes["data"], json!([]));
+        }
+        let after = if status == "issued" { "void" } else { status };
+        let funding_list = s.get(&format!("/invoices?status={after}"));
+        if status == "draft" {
+            assert_eq!(funding_list["data"], json!([]));
+            s.call("GET", &invoice, Value::Null, &[], 404);
+        } else {
+            assert_eq!(funding_list["data"], json!([s.get(&invoice)]));
+            assert_eq!(funding_list["data"][0]["id"], invoice_id);
+        }
+        let deleted = s.get(&b);
+        assert_eq!(deleted["status"], "deleted");
+        assert_eq!(deleted["balance"], 0);
+        let error = s.call("PUT", &b, json!({"metadata":{"bad":"key"}}), &[], 404);
+        assert_eq!(
+            error.body,
+            json!({"status":404, "title":"Ledger resource not found",
+            "detail":"Ledger resource not found","type":"https://docs.withorb.com/reference/error-responses#404-resource-not-found"})
+        );
+        assert_eq!(s.get(&b), deleted);
         s.call("DELETE", &b, Value::Null, &[], 404);
         assert_eq!(s.get(&block(&fallback))["balance"], 2);
         let rows = s.get(&format!("{p}/ledger?currency=USD"));
@@ -406,6 +490,12 @@ fn purchase_deletion_branches_and_frozen_usage_invoice() {
             "issued" => assert_eq!(s.get(&funding)["invoices"][0]["status"], "void"),
             _ => {
                 let tx = s.get(&format!("{c}/balance_transactions"));
+                assert_eq!(notes["data"].as_array().unwrap().len(), 1);
+                let note = &notes["data"][0];
+                assert_eq!(note["type"], "refund");
+                assert_eq!(note["total"], "4.00");
+                assert_eq!(note["invoice_id"], invoice_id);
+                assert_eq!(tx["data"][0]["credit_note"]["id"], note["id"]);
                 assert_eq!(tx["data"][0]["action"], "credit_note_applied");
                 assert_eq!(tx["data"][0]["amount"], "4.00");
                 let docs = s.invoices();
@@ -479,6 +569,7 @@ fn cash_time_bounds_negative_and_excess_with_outbox_links() {
     };
     let neg = issue();
     assert_eq!(neg["amount_due"], "59.00");
+    assert_eq!(s.get(&format!("/invoices/{}", id(&neg))), neg);
     assert_eq!(s.get(&c)["balance"], "0.00");
     let older = s.get(&format!("{p}?operation_time[lt]=2026-03-01T00:00:01Z"));
     assert_eq!(older["data"], json!([tx]));
@@ -492,6 +583,7 @@ fn cash_time_bounds_negative_and_excess_with_outbox_links() {
     let excess = issue();
     assert_eq!(excess["amount_due"], "0.00");
     assert_eq!(excess["status"], "paid");
+    assert_eq!(s.get(&format!("/invoices/{}", id(&excess))), excess);
     assert_eq!(s.get(&c)["balance"], "15.00");
     let rows = s.get(&format!("{p}?operation_time[gte]=2026-03-01T00:00:01Z"));
     assert_eq!(rows["data"].as_array().unwrap().len(), 4);

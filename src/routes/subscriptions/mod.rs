@@ -94,8 +94,16 @@ fn handle(input: &Input, state: &mut State) -> anyhow::Result<Reply> {
     }
 }
 
+fn optional_whole_number(row: &Value, field: &'static str) -> Result<Option<u64>> {
+    let value = &row[field];
+    if value.is_null() {
+        return Ok(None);
+    }
+    whole_number(value).map(Some).map_err(|_| Invalid(field))
+}
+
 fn settings(body: &Value, plan: &Value, customer: &Value) -> Result<Value> {
-    let mut defaults = json!({"net_terms":plan["net_terms"].as_i64().unwrap_or(0),
+    let mut defaults = json!({"net_terms":optional_whole_number(plan, "net_terms")?.unwrap_or(0),
         "default_invoice_memo":plan["default_invoice_memo"],"auto_collection":customer["auto_collection"],
         "auto_issuance":null,"invoicing_threshold":null});
     update_settings(&mut defaults, body)?;
@@ -104,11 +112,11 @@ fn settings(body: &Value, plan: &Value, customer: &Value) -> Result<Value> {
 fn update_settings(settings: &mut Value, body: &Value) -> Result<()> {
     for (field, v) in settings.as_object_mut().unwrap() {
         if let Some(value) = body.get(field) {
-            if field == "net_terms" && value.is_null() {
+            if field == "net_terms" {
+                if let Some(days) = optional_whole_number(body, "net_terms")? {
+                    *v = json!(days);
+                }
                 continue;
-            }
-            if field == "net_terms" && value.as_u64().is_none() {
-                return Err(Invalid("net_terms"));
             }
             if field == "invoicing_threshold"
                 && !value.is_null()
@@ -292,6 +300,16 @@ fn execute(input: &Input, state: &mut State) -> Result<Reply> {
     if matches!(op, "list-subscriptions" | "list-subscriptions-summary") {
         return list(input, state);
     }
+    if op == "fetch-subscription" {
+        let row = state
+            .resources
+            .get(&format!("{PREFIX}{}", input.params["subscription_id"]))
+            .filter(|row| row.get("assignments").is_some())
+            .ok_or(Missing)?;
+        let customer = customers::billing_read_owner(state, row).ok_or(Missing)?;
+        let s = Subscription::from_record(row)?;
+        return Ok(http::json(200, live(state, &s, customer, false)?));
+    }
     let creating = op == "create-subscription";
     let before = if creating {
         None
@@ -318,9 +336,6 @@ fn execute(input: &Input, state: &mut State) -> Result<Reply> {
             }
         }
         return Ok(reply);
-    }
-    if input.method == Method::GET {
-        return Ok(http::json(200, live(state, &s, customer, false)?));
     }
     if pending_id(state, &s.id).is_some() {
         return Err(Invalid("pending_subscription_change"));
@@ -404,6 +419,10 @@ fn execute(input: &Input, state: &mut State) -> Result<Reply> {
     } else {
         commit(state, book, before.as_ref(), &s)?;
         diff.apply(state)?;
+        // Credits and invoice settlement can change the payer's balance.
+        // Return the same customer snapshot as a read after this mutation.
+        response["customer"] =
+            customers::resolve(state, s.customer["id"].as_str(), None).ok_or(Missing)?;
     }
     preview::include(&mut response, charges, mode);
     Ok(http::json(if creating { 201 } else { 200 }, response))
@@ -500,7 +519,7 @@ fn list(input: &Input, state: &State) -> Result<Reply> {
         if !key.starts_with(PREFIX) || row.get("assignments").is_none() {
             continue;
         }
-        let Some(customer) = customers::resolve(state, row["customer"]["id"].as_str(), None) else {
+        let Some(customer) = customers::billing_read_owner(state, row) else {
             continue;
         };
         let s = Subscription::from_record(row)?;

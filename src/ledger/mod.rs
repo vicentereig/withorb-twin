@@ -338,3 +338,35 @@ pub(crate) fn credit_invoice(
     )?;
     account.save()
 }
+
+// Private observation uses the same eligibility as the public balance summary.
+// Keep pending funding, excess debt, descriptions and payment data out of it.
+pub(crate) fn monitor_balances(id: &str, data: &Value, now: Instant) -> Result<Vec<Value>> {
+    let book: Book = serde_json::from_value(data.clone())?;
+    let units: BTreeSet<_> = book
+        .blocks
+        .iter()
+        .map(|b| b.unit.as_str())
+        .chain(book.entries.iter().filter_map(|e| e["currency"].as_str()))
+        .collect();
+    let mut rows = vec![];
+    for unit in units {
+        let eligible: Vec<_> = book
+            .blocks
+            .iter()
+            .filter(|b| b.unit == unit && b.available(now))
+            .collect();
+        let balance: Decimal = eligible.iter().map(|b| b.balance).sum();
+        let entry = book
+            .entries
+            .iter()
+            .rev()
+            .find(|row| row["currency"] == unit)
+            .unwrap_or(&Value::Null);
+        rows.push(json!({"type":"credit","id":format!("{id}/{unit}"),"customer_id":id,"currency":unit,
+            "balance":balance.normalize().to_string(),"ledger_entry_id":entry["id"],
+            "invoice_id":entry["invoice_id"],"entry_type":entry["entry_type"],"entry_status":entry["entry_status"],
+            "block_id":entry["credit_block"]["id"],"eligible_blocks":eligible.iter().map(|b|&b.id).collect::<Vec<_>>()}));
+    }
+    Ok(rows)
+}

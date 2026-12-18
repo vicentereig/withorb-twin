@@ -1,0 +1,929 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {
+        "method": "POST",
+        "target": "/customers",
+        "account": "synthetic",
+        "headers": {},
+        "body": {
+          "name": "Synthetic",
+          "email": "a@example.invalid",
+          "payment_provider": "stripe_invoice",
+          "payment_provider_id": "cus_synthetic"
+        }
+      },
+      "bind": {
+        "/body/id": "{{customer}}"
+      },
+      "reply": {
+        "status": 201,
+        "headers": {},
+        "body": {
+          "accounting_sync_configuration": null,
+          "additional_emails": [],
+          "auto_collection": true,
+          "auto_issuance": null,
+          "automatic_tax_enabled": false,
+          "balance": "0.00",
+          "billing_address": null,
+          "billing_entity_id": null,
+          "created_at": "2026-03-01T00:00:00Z",
+          "currency": null,
+          "default_payment_method": null,
+          "email": "a@example.invalid",
+          "email_delivery": false,
+          "exempt_from_automated_tax": null,
+          "external_customer_id": null,
+          "hierarchy": {
+            "children": [],
+            "parent": null
+          },
+          "id": "{{customer}}",
+          "metadata": {},
+          "name": "Synthetic",
+          "payment_configuration": null,
+          "payment_provider": "stripe_invoice",
+          "payment_provider_id": "cus_synthetic",
+          "portal_url": "https://portal.invalid/5edd5e5aeaf99d89ca79846179cd4b67666072b0633a6190cfffe9ddbbcf9f64",
+          "reporting_configuration": null,
+          "shipping_address": null,
+          "tax_id": null,
+          "tax_ids": [],
+          "timezone": "UTC"
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "method": "POST",
+        "target": "/items",
+        "account": "synthetic",
+        "headers": {},
+        "body": {
+          "name": "Seats"
+        }
+      },
+      "bind": {
+        "/body/id": "{{item}}"
+      },
+      "reply": {
+        "status": 201,
+        "headers": {},
+        "body": {
+          "archived_at": null,
+          "created_at": "2026-03-01T00:00:00Z",
+          "external_connections": [],
+          "id": "{{item}}",
+          "metadata": {},
+          "name": "Seats"
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "method": "POST",
+        "target": "/invoices",
+        "account": "synthetic",
+        "headers": {},
+        "body": {
+          "customer_id": "{{customer}}",
+          "currency": "USD",
+          "invoice_date": "2026-03-01",
+          "net_terms": 1,
+          "will_auto_issue": false,
+          "line_items": [
+            {
+              "item_id": "{{item}}",
+              "name": "Seats",
+              "quantity": 1,
+              "start_date": "2026-03-01",
+              "end_date": "2026-04-01",
+              "model_type": "unit",
+              "unit_config": {
+                "unit_amount": "4.00"
+              }
+            }
+          ],
+          "discount": {
+            "discount_type": "percentage",
+            "percentage_discount": 0.25
+          }
+        }
+      },
+      "bind": {
+        "/body/id": "{{invoice}}"
+      },
+      "reply": {
+        "status": 201,
+        "headers": {},
+        "body": {
+          "amount_due": "3.00",
+          "auto_collection": {
+            "enabled": true,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": null,
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": {
+            "discount_type": "percentage",
+            "percentage_discount": 0.25
+          },
+          "discounts": [
+            {
+              "discount_type": "percentage",
+              "percentage_discount": 0.25
+            }
+          ],
+          "due_date": null,
+          "eligible_to_issue_at": "2026-03-01T00:00:00Z",
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": null,
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": null,
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": null,
+          "line_items": [
+            {
+              "adjusted_subtotal": "3.00",
+              "adjustments": [
+                {
+                  "adjustment_type": "percentage_discount",
+                  "amount": "-1.00",
+                  "applies_to_price_ids": [],
+                  "filters": [],
+                  "id": "discount_{{invoice}}",
+                  "is_invoice_level": true,
+                  "percentage_discount": 0.25,
+                  "reason": null,
+                  "replaces_adjustment_id": null
+                }
+              ],
+              "amount": "3.00",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Seats",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Seats"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Seats",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "4.00"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "4.00",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": null,
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": null,
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "draft",
+          "subscription": null,
+          "subtotal": "4.00",
+          "sync_failed_at": null,
+          "total": "3.00",
+          "voided_at": null,
+          "will_auto_issue": false
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "method": "POST",
+        "target": "/invoices/{{invoice}}/issue",
+        "account": "synthetic",
+        "headers": {
+          "idempotency-key": "repair-52"
+        },
+        "body": {
+          "synchronous": true
+        }
+      },
+      "reply": {
+        "status": 400,
+        "headers": {
+          "idempotency-key": "repair-52"
+        },
+        "body": {
+          "detail": "Invalid invoice operation",
+          "status": 400,
+          "title": "Invalid invoice operation",
+          "type": "https://docs.withorb.com/reference/error-responses#400-constraint-violation"
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "method": "GET",
+        "target": "/invoices/{{invoice}}",
+        "account": "synthetic",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "amount_due": "3.00",
+          "auto_collection": {
+            "enabled": true,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": null,
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": {
+            "discount_type": "percentage",
+            "percentage_discount": 0.25
+          },
+          "discounts": [
+            {
+              "discount_type": "percentage",
+              "percentage_discount": 0.25
+            }
+          ],
+          "due_date": null,
+          "eligible_to_issue_at": "2026-03-01T00:00:00Z",
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": null,
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": null,
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": null,
+          "line_items": [
+            {
+              "adjusted_subtotal": "3.00",
+              "adjustments": [
+                {
+                  "adjustment_type": "percentage_discount",
+                  "amount": "-1.00",
+                  "applies_to_price_ids": [],
+                  "filters": [],
+                  "id": "discount_{{invoice}}",
+                  "is_invoice_level": true,
+                  "percentage_discount": 0.25,
+                  "reason": null,
+                  "replaces_adjustment_id": null
+                }
+              ],
+              "amount": "3.00",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Seats",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Seats"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Seats",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "4.00"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "4.00",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": null,
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": null,
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "draft",
+          "subscription": null,
+          "subtotal": "4.00",
+          "sync_failed_at": null,
+          "total": "3.00",
+          "voided_at": null,
+          "will_auto_issue": false
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "method": "PUT",
+        "target": "/items/{{item}}",
+        "account": "synthetic",
+        "headers": {},
+        "body": {
+          "external_connections": [
+            {
+              "external_connection_name": "stripe",
+              "external_entity_id": "sku"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "archived_at": null,
+          "created_at": "2026-03-01T00:00:00Z",
+          "external_connections": [
+            {
+              "external_connection_name": "stripe",
+              "external_entity_id": "sku"
+            }
+          ],
+          "id": "{{item}}",
+          "metadata": {},
+          "name": "Seats"
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "method": "POST",
+        "target": "/invoices/{{invoice}}/issue",
+        "account": "synthetic",
+        "headers": {
+          "idempotency-key": "repair-52"
+        },
+        "body": {
+          "synchronous": true
+        }
+      },
+      "reply": {
+        "status": 200,
+        "headers": {
+          "idempotency-key": "repair-52"
+        },
+        "body": {
+          "amount_due": "3.00",
+          "auto_collection": {
+            "enabled": true,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": null,
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": {
+            "discount_type": "percentage",
+            "percentage_discount": 0.25
+          },
+          "discounts": [
+            {
+              "discount_type": "percentage",
+              "percentage_discount": 0.25
+            }
+          ],
+          "due_date": "2026-03-01T00:00:00Z",
+          "eligible_to_issue_at": null,
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": "https://invoice.invalid/hosted_0ceb219a4384935212535697",
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": "https://invoice.invalid/pdf_38a0ce411bf0f18575ee52a4",
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": "2026-03-01T00:00:00Z",
+          "line_items": [
+            {
+              "adjusted_subtotal": "3.00",
+              "adjustments": [
+                {
+                  "adjustment_type": "percentage_discount",
+                  "amount": "-1.00",
+                  "applies_to_price_ids": [],
+                  "filters": [],
+                  "id": "discount_{{invoice}}",
+                  "is_invoice_level": true,
+                  "percentage_discount": 0.25,
+                  "reason": null,
+                  "replaces_adjustment_id": null
+                }
+              ],
+              "amount": "3.00",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Seats",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Seats"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Seats",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "4.00"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "4.00",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": null,
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": null,
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "synced",
+          "subscription": null,
+          "subtotal": "4.00",
+          "sync_failed_at": null,
+          "total": "3.00",
+          "voided_at": null,
+          "will_auto_issue": false
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "method": "POST",
+        "target": "/invoices/{{invoice}}/issue",
+        "account": "synthetic",
+        "headers": {
+          "idempotency-key": "repair-52"
+        },
+        "body": {
+          "synchronous": true
+        }
+      },
+      "reply": {
+        "status": 200,
+        "headers": {
+          "idempotency-key": "repair-52",
+          "idempotent-replayed": "true"
+        },
+        "body": {
+          "amount_due": "3.00",
+          "auto_collection": {
+            "enabled": true,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": null,
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": {
+            "discount_type": "percentage",
+            "percentage_discount": 0.25
+          },
+          "discounts": [
+            {
+              "discount_type": "percentage",
+              "percentage_discount": 0.25
+            }
+          ],
+          "due_date": "2026-03-01T00:00:00Z",
+          "eligible_to_issue_at": null,
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": "https://invoice.invalid/hosted_0ceb219a4384935212535697",
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": "https://invoice.invalid/pdf_38a0ce411bf0f18575ee52a4",
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": "2026-03-01T00:00:00Z",
+          "line_items": [
+            {
+              "adjusted_subtotal": "3.00",
+              "adjustments": [
+                {
+                  "adjustment_type": "percentage_discount",
+                  "amount": "-1.00",
+                  "applies_to_price_ids": [],
+                  "filters": [],
+                  "id": "discount_{{invoice}}",
+                  "is_invoice_level": true,
+                  "percentage_discount": 0.25,
+                  "reason": null,
+                  "replaces_adjustment_id": null
+                }
+              ],
+              "amount": "3.00",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Seats",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Seats"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Seats",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "4.00"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "4.00",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": null,
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": null,
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "synced",
+          "subscription": null,
+          "subtotal": "4.00",
+          "sync_failed_at": null,
+          "total": "3.00",
+          "voided_at": null,
+          "will_auto_issue": false
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "method": "GET",
+        "target": "/invoices/{{invoice}}",
+        "account": "synthetic",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "amount_due": "3.00",
+          "auto_collection": {
+            "enabled": true,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": null,
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": {
+            "discount_type": "percentage",
+            "percentage_discount": 0.25
+          },
+          "discounts": [
+            {
+              "discount_type": "percentage",
+              "percentage_discount": 0.25
+            }
+          ],
+          "due_date": "2026-03-01T00:00:00Z",
+          "eligible_to_issue_at": null,
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": "https://invoice.invalid/hosted_0ceb219a4384935212535697",
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": "https://invoice.invalid/pdf_38a0ce411bf0f18575ee52a4",
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": "2026-03-01T00:00:00Z",
+          "line_items": [
+            {
+              "adjusted_subtotal": "3.00",
+              "adjustments": [
+                {
+                  "adjustment_type": "percentage_discount",
+                  "amount": "-1.00",
+                  "applies_to_price_ids": [],
+                  "filters": [],
+                  "id": "discount_{{invoice}}",
+                  "is_invoice_level": true,
+                  "percentage_discount": 0.25,
+                  "reason": null,
+                  "replaces_adjustment_id": null
+                }
+              ],
+              "amount": "3.00",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Seats",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Seats"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Seats",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "4.00"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "4.00",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": null,
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": null,
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "synced",
+          "subscription": null,
+          "subtotal": "4.00",
+          "sync_failed_at": null,
+          "total": "3.00",
+          "voided_at": null,
+          "will_auto_issue": false
+        }
+      }
+    }
+  ]
+}

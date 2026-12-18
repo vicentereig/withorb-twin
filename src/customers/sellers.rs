@@ -111,6 +111,36 @@ pub(super) fn default_id(state: &State) -> Option<&str> {
     state.resources.get(DEFAULT)?.as_str()
 }
 
+/// Catalog fixtures can predate the seller API. A stored seller's actual
+/// status takes precedence over that fixture, including after archival.
+pub fn active_for_plan(input: &Input, state: &mut State, id: &str) -> bool {
+    seed(input, state);
+    match resolve(state, Some(id), None) {
+        Some(row) => row["status"] == "active",
+        None => input
+            .providers
+            .get("catalog")
+            .and_then(|cfg| cfg["billing_entities"].as_array())
+            .is_some_and(|ids| ids.iter().any(|v| v == id)),
+    }
+}
+
+pub(crate) fn invoice_memo(
+    state: &State,
+    entity: &Value,
+    explicit: &Value,
+    account: &Value,
+) -> Value {
+    if !explicit.is_null() {
+        return explicit.clone();
+    }
+    resolve(state, entity.as_str(), None)
+        .map(|row| &row["invoice_settings"]["memo"])
+        .filter(|memo| !memo.is_null())
+        .unwrap_or(account)
+        .clone()
+}
+
 pub fn resolve<'a>(state: &'a State, id: Option<&str>, alias: Option<&str>) -> Option<&'a Value> {
     match (id, alias) {
         (Some(id), None) => state.resources.get(&format!("{SELLER}{id}")),

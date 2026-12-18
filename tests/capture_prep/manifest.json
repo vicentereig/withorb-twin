@@ -1,0 +1,124 @@
+{
+  "source": "synthetic",
+  "hosted": "blocked",
+  "snapshot": "2026-12-13",
+  "api": "/v1",
+  "openapi_version": "1.0",
+  "sdk": null,
+  "client": "rust-loopback",
+  "mode": "test",
+  "account": "synthetic",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "timezone": "UTC",
+  "settings": {"currency":"USD","auto_collection":false,"auto_issuance":false,"automatic_tax_enabled":false,"email_delivery":false,"exports":false,"reporting_grace_hours":12},
+  "poll": {"attempts":6,"interval_seconds":5,"deadline_seconds":30},
+  "requests": {
+    "customer": {"method":"GET","target":"/customers/{customer_id}"},
+    "history": {"method":"GET","target":"/customers/{customer_id}/balance_transactions"},
+    "increment": {"method":"POST","target":"/customers/{customer_id}/balance_transactions","headers":{"idempotency-key":"key-1"},"body":{"type":"increment","amount":"3.00"}},
+    "conflict": {"method":"POST","target":"/customers/{customer_id}/balance_transactions","headers":{"idempotency-key":"key-1"},"body":{"type":"increment","amount":"4.00"}},
+
+    "first": {"method":"POST","target":"/ingest","headers":{"idempotency-key":"batch-a"},"body":{"events":[{"customer_id":"{customer_id}","idempotency_key":"row-a","timestamp":"2026-02-28T23:55:00Z","event_name":"calls","properties":{"units":10}}]}},
+    "second": {"method":"POST","target":"/ingest","headers":{"idempotency-key":"batch-b"},"body":{"events":[{"customer_id":"{customer_id}","idempotency_key":"row-b","timestamp":"2026-02-28T23:56:00Z","event_name":"calls","properties":{"units":1}}]}},
+    "reports": {"method":"POST","target":"/events/search","body":{"event_ids":["row-a","row-b"],"timeframe_start":"2026-02-28T23:50:00Z","timeframe_end":"2026-03-01T00:00:00Z"}},
+    "usage": {"method":"GET","target":"/subscriptions/{subscription_id}/usage?timeframe_start=2026-02-28T00:00:00Z&timeframe_end=2026-03-01T00:00:00Z"},
+    "upcoming": {"method":"GET","target":"/invoices/upcoming?subscription_id={subscription_id}"},
+
+    "subscription": {"method":"GET","target":"/subscriptions/{subscription_id}"},
+    "stage": {"method":"POST","target":"/subscriptions/{subscription_id}/update_fixed_fee_quantity","headers":{"create-pending-subscription-change":"true","idempotency-key":"stage"},"body":{"price_id":"{price_id}","quantity":2}},
+    "compete": {"method":"POST","target":"/subscriptions/{subscription_id}/update_fixed_fee_quantity","headers":{"idempotency-key":"compete"},"body":{"price_id":"{price_id}","quantity":3}},
+    "pending": {"method":"GET","target":"/subscription_changes/{subscription_change_id}"},
+    "cancel": {"method":"POST","target":"/subscription_changes/{subscription_change_id}/cancel"},
+
+    "invoice": {"method":"GET","target":"/invoices/{invoice_id}"},
+    "ledger": {"method":"GET","target":"/customers/{customer_id}/credits/ledger?currency=USD"},
+    "past_usage": {"method":"GET","target":"/subscriptions/{subscription_id}/usage?timeframe_start=2026-02-01T00:00:00Z&timeframe_end=2026-02-02T00:00:00Z"},
+    "past_reports": {"method":"POST","target":"/events/search","body":{"event_ids":["original","replacement"],"timeframe_start":"2026-02-01T00:00:00Z","timeframe_end":"2026-02-02T00:00:00Z"}},
+    "replace": {"method":"POST","target":"/events/backfills","headers":{"idempotency-key":"replace"},"body":{"customer_id":"{customer_id}","timeframe_start":"2026-02-01T00:00:00Z","timeframe_end":"2026-02-02T00:00:00Z","replace_existing_events":true}},
+    "stage_rows": {"method":"POST","target":"/ingest?backfill_id={backfill_id}","headers":{"idempotency-key":"rows"},"body":{"events":[{"customer_id":"{customer_id}","idempotency_key":"replacement","timestamp":"2026-02-01T10:00:00Z","event_name":"calls","properties":{"units":9}}]}},
+    "close": {"method":"POST","target":"/events/backfills/{backfill_id}/close"},
+    "revert": {"method":"POST","target":"/events/backfills/{backfill_id}/revert"},
+    "backfill": {"method":"GET","target":"/events/backfills/{backfill_id}"},
+
+    "threshold": {"method":"POST","target":"/prices/evaluate_preview_events","body":{"customer_id":"{customer_id}","timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","events":[{"event_name":"calls","timestamp":"2026-02-28T12:00:00Z","properties":{"units":10}}],"price_evaluations":[{"price":{"name":"Threshold","billable_metric_id":"{metric_id}","item_id":"{item_id}","model_type":"threshold_total_amount","currency":"USD","cadence":"monthly","threshold_total_amount_config":{"consumption_table":[{"threshold":"0","total_amount":"2"},{"threshold":"10","total_amount":"10"}]}}}]}},
+
+    "register": {"method":"POST","target":"/webhook_endpoints","headers":{"idempotency-key":"register"},"body":{"url":"https://receiver.example.invalid/hook","enabled_event_types":["customer.edited"],"payload_style":"standard"}},
+    "endpoint": {"method":"GET","target":"/webhook_endpoints/{webhook_endpoint_id}"},
+    "invalid_edit": {"method":"PUT","target":"/customers/{customer_id}","body":{"timezone":"Europe/Madrid"}},
+    "edit": {"method":"PUT","target":"/customers/{customer_id}","body":{"name":"Synthetic revised"}},
+    "unregister": {"method":"DELETE","target":"/webhook_endpoints/{webhook_endpoint_id}"},
+
+    "gateway": {"method":"GET","target":"/account/payment_gateway_connections/{payment_gateway_connection_id}"},
+    "mappings": {"method":"GET","target":"/customers/{customer_id}/payment_gateway_connections"},
+    "map": {"method":"POST","target":"/customers/{customer_id}/payment_gateway_connections","headers":{"idempotency-key":"map"},"body":{"payment_gateway_connection_id":"{payment_gateway_connection_id}","provider_customer_id":"{provider_customer_id}","is_default":false}},
+    "demote": {"method":"PUT","target":"/customers/{customer_id}/payment_gateway_connections/{payment_gateway_connection_id}","body":{"is_default":false}},
+    "unmap": {"method":"DELETE","target":"/customers/{customer_id}/payment_gateway_connections/{payment_gateway_connection_id}"}
+  },
+  "cases": [
+    {
+      "area":"balance-retry","owner":"ORB-47","catalog":["HTTP-04","HTTP-05","LEDGER-08"],
+      "requires":"Customer balance writes only, no connected gateway.",
+      "setup":"Prearranged synthetic payer with USD 0.00 and empty history.",
+      "steps":["customer","history","increment","customer","history","conflict","customer","history","increment","customer","history"],
+      "documented":"spec/http.md (Mutations and headers), spec/balances.md (CustomerBalanceTransaction). Increment 200, changed amount 409 resource conflict, replay 200 with Idempotent-Replayed true. One manual adjustment, balance 3.00 throughout all subsequent reads.",
+      "twin-only":"balance.json fixes local conflict text, echo on 409, representation and timestamps.",
+      "unresolved":"Exact hosted problem fields and key echo on conflict.",
+      "cleanup":"Release the isolated payer with the disposable account. Use only the prearranged payer for these writes."
+    },
+    {
+      "area":"repricing","owner":"ORB-55","catalog":["JOURNEYS-02","RATING-02"],
+      "requires":"Event writes and uncached usage and invoice projections.",
+      "setup":"Empty Feb 15 to Mar 15 monthly subscription, SUM(units) on calls. Graduated USD 0.50 through ten then 0.10. No other charges or credits.",
+      "steps":["customer","usage","first","usage","upcoming","second","second","reports","usage","upcoming"],
+      "documented":"spec/events.md, spec/pricing.md (tiered), spec/http.md. Ingest 200 with empty validation_failed. Second batch retry replays with true header. Two reports, quantity 10 then 11 and line subtotal 5.00 then 5.10.",
+      "unresolved":"Poll usage and upcoming until the matching quantity and subtotal. Record stale observations and any divergence after retry.",
+      "cleanup":"Retire the dedicated subscription and event namespace with the test account."
+    },
+    {
+      "area":"staged-conflict","owner":"ORB-45","catalog":["CHANGES-02","CHANGES-03"],
+      "requires":"Pending subscription changes enabled.",
+      "setup":"One active monthly fixed price, quantity 1, no pending change. Bind subscription_change_id from pending_subscription_change.id.",
+      "steps":["customer","subscription","upcoming","stage","pending","compete","pending","subscription","upcoming","stage","pending","cancel","pending","subscription","upcoming"],
+      "documented":"spec/testing.md (Stage a real change), spec/http.md. Stage 200 pending quantity 2, competing edit blocked. Same-key replay must return original projection and change ID. Cancel 200 then cancelled. Live quantity 1 and upcoming charges unchanged.",
+      "unresolved":"Competing status, error detail, lock versus replay precedence and expiration_time.",
+      "cleanup":"Cancel only the owned pending change if still pending. Verify unlock on readback."
+    },
+    {
+      "area":"issued-backfill","owner":"ORB-38","catalog":["CORRECTIONS-04","CORRECTIONS-06","JOURNEYS-07"],
+      "requires":"Replacement backfills, issued history and credit ledger access.",
+      "setup":"Isolated issued Jan 15 to Feb 15 period covering Feb 1, one calls report original of 7 units, SUM(units) at USD 1, three USD credits and USD 4.00 still due. Record actual invoice, deductions and ledger before replacing.",
+      "steps":["customer","past_reports","past_usage","invoice","ledger","replace","stage_rows","stage_rows","close","backfill","past_reports","past_usage","invoice","ledger","revert","backfill","past_reports","past_usage","invoice","ledger"],
+      "documented":"spec/events.md (A time range). Create 200 pending, ingest 200 with no failures, retry replays. Close 200 then poll pending to reflected. Revert 200 then poll pending_revert to reverted. Keep the issued invoice and recorded credit deductions fixed.",
+      "unresolved":"Record rejection and reread the same reports, usage, invoice and ledger if blocked. Otherwise compare historical quantities 7/9/7, raw report visibility and ledger adjustments after each terminal state.",
+      "cleanup":"Revert the owned layer if pending or reflected. Confirm reverted and isolate the account on timeout."
+    },
+    {
+      "area":"threshold-equality","owner":"ORB-42","catalog":["RATING-03"],
+      "requires":"Threshold model support and preview access.",
+      "setup":"Empty usage subscription for the same calls SUM(units) metric and item. Supply exactly ten units to preview.",
+      "steps":["customer","usage","upcoming","threshold","threshold","usage","upcoming"],
+      "documented":"spec/pricing.md and spec/testing.md (Price synthetic usage). Preview normally returns 200 with price_groups and does not ingest events.",
+      "twin-only":"tests/rating.rs computed_parameters_preview_scope_and_unsupported_rules has a synthetic unsupported rule safeguard.",
+      "unresolved":"At equality capture amount, quantity, currency or error fields on both requests. Verify unchanged stored usage and invoice.",
+      "cleanup":"Release the isolated subscription with the account. No preview rows to delete."
+    },
+    {
+      "area":"business-callback","owner":"ORB-51","catalog":["WEBHOOKS-01","WEBHOOKS-04","WEBHOOKS-05"],
+      "requires":"Separate receiver authorization and owned isolated HTTPS receiver. Never use the placeholder URL.",
+      "setup":"Synthetic payer named Synthetic, no other webhooks. Verify raw signatures in memory. Receiver replies 500 then 204 for the same event.",
+      "steps":["customer","register","register","endpoint","invalid_edit","customer","edit","customer","endpoint","unregister"],
+      "documented":"spec/notifications.md, spec/webhooks.tsv customer.edited. Register 201, replay same ID, GET 200 without secret. EditCustomer forbids changing timezone (spec/http.md). Name edit 200, delete 204.",
+      "unresolved":"Record the timezone edit rejection and observe receiver for the polling budget before editing. Then compare previous_attributes and customer ID, retry timing, same event ID and one consumer effect using the receiver log.",
+      "cleanup":"Remove only the owned registration, stop the receiver and discard its secret. Retire the isolated payer."
+    },
+    {
+      "area":"payer-provider","owner":"ORB-36","catalog":["SELLERS-05","PAYMENTS-03"],
+      "requires":"Separately approved Stripe sandbox mapping with a verified test gateway and synthetic provider customer. Collection disabled, no payment method.",
+      "setup":"Empty mappings, one default seller, dedicated payer with an unpaid invoice and no payment attempts.",
+      "steps":["customer","invoice","gateway","mappings","map","map","mappings","customer","demote","mappings","customer","invoice","unmap","mappings","customer","invoice"],
+      "documented":"spec/integrations.md (gateway mappings). First mapping 201 becomes default. Retry replays. Reject explicit demotion, retain default. Removal 200 leaves invoice unpaid.",
+      "unresolved":"Capture exact rejection fields, payment_provider_id fallback, auto_collection, payment_attempts, invoice status and amount due. No payment or sync operation.",
+      "cleanup":"Detach only the owned mapping and confirm absence. Release the isolated payer and provider fixture."
+    }
+  ]
+}

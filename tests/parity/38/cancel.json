@@ -1,0 +1,61 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 43200,
+      "request": {"account":"synthetic","method":"POST","target":"/events/backfills","headers":{},"body":{"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","close_time":"2026-03-01T12:00:05Z"}},
+      "bind": {"/body/id":"{{id}}"},
+      "reply": {"status":200,"headers":{},"body":{"id":"{{id}}","created_at":"2026-03-01T12:00:00Z","customer_id":null,"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","close_time":"2026-03-01T12:00:05Z","status":"pending","events_ingested":0,"reverted_at":null,"replace_existing_events":true,"deprecation_filter":null}}
+    },
+    {
+      "offset_seconds": 43201,
+      "request": {"account":"synthetic","method":"POST","target":"/ingest?backfill_id={{id}}","headers":{},"body":{"events":[{"event_name":"calls","external_customer_id":"a","timestamp":"2026-02-28T23:30:00Z","properties":{"units":3},"idempotency_key":"x"}]}},
+      "reply": {"status":200,"headers":{},"body":{"validation_failed":[]}}
+    },
+    {
+      "offset_seconds": 43201,
+      "request": {"account":"synthetic","method":"GET","target":"/events/backfills/{{id}}","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"{{id}}","created_at":"2026-03-01T12:00:00Z","customer_id":null,"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","close_time":"2026-03-01T12:00:05Z","status":"pending","events_ingested":1,"reverted_at":null,"replace_existing_events":true,"deprecation_filter":null}}
+    },
+    {
+      "offset_seconds": 43202,
+      "request": {"account":"synthetic","method":"POST","target":"/events/backfills/{{id}}/revert","headers":{"idempotency-key":"cancel"}},
+      "reply": {"status":200,"headers":{"idempotency-key":"cancel"},"body":{"id":"{{id}}","created_at":"2026-03-01T12:00:00Z","customer_id":null,"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","close_time":null,"status":"reverted","events_ingested":1,"reverted_at":"2026-03-01T12:00:02Z","replace_existing_events":true,"deprecation_filter":null}}
+    },
+    {
+      "offset_seconds": 43202,
+      "request": {"account":"synthetic","method":"GET","target":"/events/backfills/{{id}}","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"{{id}}","created_at":"2026-03-01T12:00:00Z","customer_id":null,"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","close_time":null,"status":"reverted","events_ingested":1,"reverted_at":"2026-03-01T12:00:02Z","replace_existing_events":true,"deprecation_filter":null}}
+    },
+    {
+      "offset_seconds": 43203,
+      "request": {"account":"synthetic","method":"POST","target":"/events/backfills/{{id}}/revert","headers":{"idempotency-key":"cancel"}},
+      "reply": {"status":200,"headers":{"idempotency-key":"cancel","idempotent-replayed":"true"},"body":{"id":"{{id}}","created_at":"2026-03-01T12:00:00Z","customer_id":null,"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","close_time":null,"status":"reverted","events_ingested":1,"reverted_at":"2026-03-01T12:00:02Z","replace_existing_events":true,"deprecation_filter":null}}
+    },
+    {
+      "offset_seconds": 43205,
+      "request": {"account":"synthetic","method":"GET","target":"/events/backfills/{{id}}","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"{{id}}","created_at":"2026-03-01T12:00:00Z","customer_id":null,"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","close_time":null,"status":"reverted","events_ingested":1,"reverted_at":"2026-03-01T12:00:02Z","replace_existing_events":true,"deprecation_filter":null}}
+    },
+    {
+      "offset_seconds": 43205,
+      "request": {"account":"synthetic","method":"POST","target":"/events/backfills/{{id}}/close","headers":{}},
+      "reply": {"status":400,"headers":{},"body":{"type":"https://docs.withorb.com/reference/error-responses#400-constraint-violation","status":400,"title":"Invalid or conflicting backfill transition","detail":"Invalid or conflicting backfill transition"}}
+    },
+    {
+      "offset_seconds": 43205,
+      "request": {"account":"synthetic","method":"GET","target":"/events/backfills/{{id}}","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"{{id}}","created_at":"2026-03-01T12:00:00Z","customer_id":null,"timeframe_start":"2026-02-28T00:00:00Z","timeframe_end":"2026-03-01T00:00:00Z","close_time":null,"status":"reverted","events_ingested":1,"reverted_at":"2026-03-01T12:00:02Z","replace_existing_events":true,"deprecation_filter":null}}
+    },
+    {
+      "offset_seconds": 43205,
+      "request": {"account":"synthetic","method":"POST","target":"/events/search","headers":{},"body":{"event_ids":["x"]}},
+      "reply": {"status":200,"headers":{},"body":{"data":[]}}
+    }
+  ]
+}

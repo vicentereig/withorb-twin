@@ -252,6 +252,9 @@ impl App {
         self: Arc<Self>,
         request: Request<Incoming>,
     ) -> Result<Response<Full<Bytes>>, Infallible> {
+        if request.uri().path() == "/monitor" || request.uri().path().starts_with("/monitor/") {
+            return Ok(crate::runtime::live::serve(self.active.clone(), request).await);
+        }
         let reply = self.dispatch(request).await.and_then(|r| r.wire());
         Ok(reply.unwrap_or_else(|_| failure().wire().unwrap()))
     }
@@ -302,50 +305,72 @@ impl App {
         {
             return Ok(validation("path"));
         }
-        let key = if matches!(*method, Method::POST | Method::PATCH) {
-            match single(headers, "idempotency-key") {
-                Ok(None) => None,
-                Ok(Some(v)) if (1..=64).contains(&v.len()) => Some(v.to_owned()),
-                _ => return Ok(validation("Idempotency-Key")),
-            }
-        } else {
-            None
-        };
-        let dry = match single(headers, "dry-run") {
-            Ok(None) => false,
-            Ok(Some(v)) if v.eq_ignore_ascii_case("false") => false,
-            Ok(Some(v)) if v.eq_ignore_ascii_case("true") => {
-                method != Method::GET
-                    && !matches!(
-                        route.template.as_str(),
-                        "/ingest" | "/events/{event_id}" | "/events/{event_id}/deprecate"
-                    )
-            }
-            _ => return Ok(validation("Dry-Run")),
-        };
-        if dry && headers.contains_key("idempotency-key") {
-            return Ok(validation("Dry-Run with Idempotency-Key"));
-        }
-        let slot = key
-            .as_ref()
-            .map(|k| format!("http.{}", sha256(k.as_bytes())));
-        let _reservation = if let Some(slot) = &slot {
-            let Some(guard) = runtime.reserve(slot)? else {
-                return Ok(policy::conflict().header("idempotency-key", key.as_ref().unwrap()));
+        let mut observation = (method != Method::GET).then(|| {
+            json!({
+                "type":"request","source":"http","method":method.as_str(),"path":route.template
+            })
+        });
+        let reply = async {
+            let method = request.method();
+            let headers = request.headers();
+            let key = if matches!(*method, Method::POST | Method::PATCH) {
+                match single(headers, "idempotency-key") {
+                    Ok(None) => None,
+                    Ok(Some(v)) if (1..=64).contains(&v.len()) => Some(v.to_owned()),
+                    _ => return Ok(validation("Idempotency-Key")),
+                }
+            } else {
+                None
             };
-            Some(guard)
-        } else {
-            None
-        };
+            let dry = match single(headers, "dry-run") {
+                Ok(None) => false,
+                Ok(Some(v)) if v.eq_ignore_ascii_case("false") => false,
+                Ok(Some(v)) if v.eq_ignore_ascii_case("true") => {
+                    method != Method::GET
+                        && !matches!(
+                            route.template.as_str(),
+                            "/ingest" | "/events/{event_id}" | "/events/{event_id}/deprecate"
+                        )
+                }
+                _ => return Ok(validation("Dry-Run")),
+            };
+            if dry && headers.contains_key("idempotency-key") {
+                return Ok(validation("Dry-Run with Idempotency-Key"));
+            }
+            let slot = key
+                .as_ref()
+                .map(|k| format!("http.{}", sha256(k.as_bytes())));
+            let _reservation = if let Some(slot) = &slot {
+                let Some(guard) = runtime.reserve(slot)? else {
+                    return Ok(policy::conflict().header("idempotency-key", key.as_ref().unwrap()));
+                };
+                Some(guard)
+            } else {
+                None
+            };
 
-        let result = route
-            .perform(runtime, &hash, request, dry, slot.as_deref())
-            .await;
-        let reply = result.unwrap_or_else(|_| failure());
-        Ok(match key {
-            Some(key) if reply.status != 401 => reply.header("idempotency-key", &key),
-            _ => reply,
-        })
+            let result = route
+                .perform(
+                    runtime,
+                    &hash,
+                    request,
+                    dry,
+                    slot.as_deref(),
+                    &mut observation,
+                )
+                .await;
+            let reply = result.unwrap_or_else(|_| failure());
+            Ok::<_, anyhow::Error>(match key {
+                Some(key) if reply.status != 401 => reply.header("idempotency-key", &key),
+                _ => reply,
+            })
+        }
+        .await?;
+        if let Some(mut request) = observation {
+            request["status"] = json!(reply.status);
+            runtime.observe_request(request);
+        }
+        Ok(reply)
     }
 }
 
@@ -357,6 +382,7 @@ impl Route {
         request: Request<B>,
         dry: bool,
         slot: Option<&str>,
+        observation: &mut Option<Value>,
     ) -> Result<Reply>
     where
         B: hyper::body::Body<Data = Bytes>,
@@ -434,44 +460,119 @@ impl Route {
         if let Some(reply) = policy::admit(runtime, &input, hash)? {
             return Ok(reply);
         }
-        runtime.transaction_if(|state| {
-            // A revocation may have committed while an upload was in progress.
-            if policy::revoked(state, hash) {
-                return Ok((unauthorized(), false));
+        let mut request = observation.clone();
+        let count = input
+            .body
+            .as_ref()
+            .and_then(|b| b["events"].as_array())
+            .map_or(0, Vec::len);
+        if let Some(request) = request.as_mut() {
+            let body = input.body.as_ref().unwrap_or(&Value::Null);
+            let owner = if count == 1 { &body["events"][0] } else { body };
+            for field in [
+                "customer_id",
+                "external_customer_id",
+                "invoice_id",
+                "subscription_id",
+                "event_id",
+            ] {
+                request[field] = json!(
+                    input
+                        .params
+                        .get(field)
+                        .map(String::as_str)
+                        .or(owner[field].as_str())
+                );
             }
-            if let Some(target) = parts.extensions.get::<crate::mcp::Target>()
-                && let Some(error) = target.invalid(&input, state)
-            {
-                return Ok((error, false));
+            if self.template == "/ingest" {
+                request["event_id"] = json!(owner["idempotency_key"].as_str());
             }
-            if let (Some(key), Some(digest)) = (slot, &digest)
-                && let Some(reply) = policy::replay(state, key, digest)?
-            {
-                return Ok((reply, false));
-            }
-            if let Some(invalid) = self.contract.as_ref().and_then(|c| c.invalid(&mut input)) {
-                return Ok((invalid, false));
-            }
-            let mut reply = (self.handler)(&input, state)?;
-            ensure!(
-                self.contract.as_ref().is_none_or(|c| c.accepts(&reply)),
-                "Response outside contract"
-            );
-            if !(200..300).contains(&reply.status) {
-                return Ok((reply, false));
-            }
-            if parts.method != Method::GET && !dry && self.template != crate::costs::GROUPED {
-                crate::ledger::reconcile(state, runtime)?;
-                crate::invoices::reconcile(state, runtime)?;
-            }
-            if dry {
-                reply = reply.header("orb-dry-run", "true");
-            }
-            reply.wire()?; // Do not commit if response headers cannot be encoded.
-            if let (Some(key), Some(digest)) = (slot, digest) {
-                policy::remember(state, key, digest, &reply)?;
-            }
-            Ok((reply, !dry && parts.method != Method::GET))
-        })
+        }
+        let search = (self.template == "/events/search")
+            .then(|| crate::runtime::live::Search::from_request(input.body.as_ref()?))
+            .flatten();
+        let prior = std::cell::Cell::new(0);
+        let reply = runtime.transaction_observed(
+            |state| {
+                prior.set(crate::events::sequence(state));
+                // A revocation may have committed while an upload was in progress.
+                if policy::revoked(state, hash) {
+                    return Ok((unauthorized(), false));
+                }
+                if let Some(target) = parts.extensions.get::<crate::mcp::Target>()
+                    && let Some(error) = target.invalid(&input, state)
+                {
+                    return Ok((error, false));
+                }
+                if let (Some(key), Some(digest)) = (slot, &digest)
+                    && let Some(reply) = policy::replay(state, key, digest)?
+                {
+                    return Ok((reply, false));
+                }
+                if let Some(invalid) = self.contract.as_ref().and_then(|c| c.invalid(&mut input)) {
+                    return Ok((invalid, false));
+                }
+                let mut reply = (self.handler)(&input, state)?;
+                ensure!(
+                    self.contract.as_ref().is_none_or(|c| c.accepts(&reply)),
+                    "Response outside contract"
+                );
+                if !(200..300).contains(&reply.status) {
+                    return Ok((reply, false));
+                }
+                if parts.method != Method::GET && !dry && self.template != crate::costs::GROUPED {
+                    crate::ledger::reconcile(state, runtime)?;
+                    crate::invoices::reconcile(state, runtime)?;
+                }
+                if dry {
+                    reply = reply.header("orb-dry-run", "true");
+                }
+                reply.wire()?; // Do not commit if response headers cannot be encoded.
+                if let (Some(key), Some(digest)) = (slot, digest) {
+                    policy::remember(state, key, digest, &reply)?;
+                }
+                Ok((reply, !dry && parts.method != Method::GET))
+            },
+            |reply, state| {
+                let mut request = request?;
+                request["status"] = json!(reply.status);
+                request["replayed"] = json!(reply.headers.contains_key("idempotent-replayed"));
+                request["dry_run"] = json!(dry);
+                if reply.status == 200
+                    && let Some(search) = search
+                {
+                    search.observe(&mut request, &reply.body);
+                }
+                // HTTP replay returns the cached reply without checking any
+                // ingestion rows. Only an executed batch can report duplicates.
+                if self.template == "/ingest" && reply.status == 200 && request["replayed"] != true
+                {
+                    let added = crate::events::sequence(state).saturating_sub(prior.get());
+                    request["accepted"] = json!(added);
+                    request["duplicates"] = json!((count as u64).saturating_sub(added));
+                }
+                if reply.status >= 300 {
+                    // A rejected payload has no validated entity identity.
+                    request.as_object_mut()?.retain(|k, _| !k.ends_with("_id"));
+                } else if reply.status == 201 && !dry {
+                    let owner = match self.template.as_str() {
+                        "/subscriptions" => Some("subscription_id"),
+                        "/invoices" => Some("invoice_id"),
+                        "/customers" => Some("customer_id"),
+                        _ => None,
+                    };
+                    if let Some(field) = owner {
+                        request[field] = json!(reply.body["id"].as_str());
+                    }
+                }
+                if let Some(slot) = slot {
+                    // Used only to derive a generation-local correlation.
+                    request["slot"] = json!(slot);
+                }
+                Some(request)
+            },
+        )?;
+        *observation = None;
+        Ok(reply)
     }
 }

@@ -469,8 +469,10 @@ impl<'a> Schedule<'a> {
         let mut doc = draft("upcoming", now, at, &self.customer, &s.currency, settings);
         doc["invoice_source"] = json!(if partial { "partial" } else { "subscription" });
         doc["subscription"] = json!({"id":s.id});
-        doc["memo"] = settings["default_invoice_memo"].clone();
         doc["billing_entity_id"] = s.billing_entity_id.clone();
+        doc["memo"] = self
+            .cfg
+            .memo(self.state, &doc, &settings["default_invoice_memo"]);
         let mut advance_basis = json!({});
         // Freeze facts absent from the HTTP line before they are lost to
         // rounding or a later usage correction. Keys are price interval IDs.
@@ -654,6 +656,7 @@ impl<'a> Schedule<'a> {
         }
         doc["line_items"] = Value::Array(items);
         let mut settings = json!({"slot":k,"net_terms":settings["net_terms"],"threshold":settings["invoicing_threshold"],"advance_basis":advance_basis,
+            "inherit_memo":settings["default_invoice_memo"].is_null(),
             "closing_credits":closing_credits,"intermediate_credits":intermediate_credits,"line_billing":billing});
         if !postings.as_object().unwrap().is_empty() {
             settings["advance_postings"] = postings;

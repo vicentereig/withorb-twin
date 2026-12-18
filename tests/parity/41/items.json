@@ -1,0 +1,389 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/items",
+        "headers": {},
+        "body": {
+          "name": "Storage"
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {},
+        "body": {
+          "id": "{{storage}}",
+          "name": "Storage",
+          "created_at": "2026-03-01T00:00:00Z",
+          "archived_at": null,
+          "external_connections": [],
+          "metadata": {}
+        }
+      },
+      "bind": {
+        "/body/id": "{{storage}}"
+      }
+    },
+    {
+      "offset_seconds": 1,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/items",
+        "headers": {
+          "idempotency-key": "calls-item"
+        },
+        "body": {
+          "name": "Calls",
+          "metadata": {
+            "a": "1",
+            "b": "2"
+          }
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {
+          "idempotency-key": "calls-item"
+        },
+        "body": {
+          "id": "{{calls}}",
+          "name": "Calls",
+          "created_at": "2026-03-01T00:00:01Z",
+          "archived_at": null,
+          "external_connections": [],
+          "metadata": {
+            "a": "1",
+            "b": "2"
+          }
+        }
+      },
+      "bind": {
+        "/body/id": "{{calls}}"
+      }
+    },
+    {
+      "offset_seconds": 2,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/items",
+        "headers": {
+          "idempotency-key": "calls-item"
+        },
+        "body": {
+          "name": "Calls",
+          "metadata": {
+            "a": "1",
+            "b": "2"
+          }
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {
+          "idempotency-key": "calls-item",
+          "idempotent-replayed": "true"
+        },
+        "body": {
+          "id": "{{calls}}",
+          "name": "Calls",
+          "created_at": "2026-03-01T00:00:01Z",
+          "archived_at": null,
+          "external_connections": [],
+          "metadata": {
+            "a": "1",
+            "b": "2"
+          }
+        }
+      }
+    },
+    {
+      "offset_seconds": 2,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/items",
+        "headers": {
+          "idempotency-key": "calls-item"
+        },
+        "body": {
+          "name": "Changed"
+        }
+      },
+      "reply": {
+        "status": 409,
+        "headers": {
+          "idempotency-key": "calls-item"
+        },
+        "body": {
+          "status": 409,
+          "type": "https://docs.withorb.com/reference/error-responses#409-resource-conflict",
+          "title": "Request key already in use",
+          "detail": "Request key already in use"
+        }
+      }
+    },
+    {
+      "offset_seconds": 2,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/items/{{calls}}",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "id": "{{calls}}",
+          "name": "Calls",
+          "created_at": "2026-03-01T00:00:01Z",
+          "archived_at": null,
+          "external_connections": [],
+          "metadata": {
+            "a": "1",
+            "b": "2"
+          }
+        }
+      }
+    },
+    {
+      "offset_seconds": 3,
+      "request": {
+        "account": "synthetic",
+        "method": "PUT",
+        "target": "/items/{{calls}}",
+        "headers": {},
+        "body": {
+          "external_connections": [
+            {
+              "external_connection_name": "stripe",
+              "external_entity_id": "inert-stripe"
+            },
+            {
+              "external_connection_name": "anrok",
+              "external_entity_id": "inert-anrok"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "id": "{{calls}}",
+          "name": "Calls",
+          "created_at": "2026-03-01T00:00:01Z",
+          "archived_at": null,
+          "external_connections": [
+            {
+              "external_connection_name": "stripe",
+              "external_entity_id": "inert-stripe"
+            },
+            {
+              "external_connection_name": "anrok",
+              "external_entity_id": "inert-anrok"
+            }
+          ],
+          "metadata": {
+            "a": "1",
+            "b": "2"
+          }
+        }
+      }
+    },
+    {
+      "offset_seconds": 3,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/items/{{calls}}",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "id": "{{calls}}",
+          "name": "Calls",
+          "created_at": "2026-03-01T00:00:01Z",
+          "archived_at": null,
+          "external_connections": [
+            {
+              "external_connection_name": "stripe",
+              "external_entity_id": "inert-stripe"
+            },
+            {
+              "external_connection_name": "anrok",
+              "external_entity_id": "inert-anrok"
+            }
+          ],
+          "metadata": {
+            "a": "1",
+            "b": "2"
+          }
+        }
+      }
+    },
+    {
+      "offset_seconds": 4,
+      "request": {
+        "account": "synthetic",
+        "method": "PUT",
+        "target": "/items/{{calls}}",
+        "headers": {},
+        "body": {
+          "external_connections": [
+            {
+              "external_connection_name": "anrok",
+              "external_entity_id": "inert-anrok"
+            }
+          ],
+          "metadata": {
+            "a": null
+          }
+        }
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "id": "{{calls}}",
+          "name": "Calls",
+          "created_at": "2026-03-01T00:00:01Z",
+          "archived_at": null,
+          "external_connections": [
+            {
+              "external_connection_name": "anrok",
+              "external_entity_id": "inert-anrok"
+            }
+          ],
+          "metadata": {
+            "b": "2"
+          }
+        }
+      }
+    },
+    {
+      "offset_seconds": 4,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/items/{{calls}}",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "id": "{{calls}}",
+          "name": "Calls",
+          "created_at": "2026-03-01T00:00:01Z",
+          "archived_at": null,
+          "external_connections": [
+            {
+              "external_connection_name": "anrok",
+              "external_entity_id": "inert-anrok"
+            }
+          ],
+          "metadata": {
+            "b": "2"
+          }
+        }
+      }
+    },
+    {
+      "offset_seconds": 5,
+      "request": {
+        "account": "synthetic",
+        "method": "PUT",
+        "target": "/items/{{calls}}",
+        "headers": {},
+        "body": {
+          "external_connections": null,
+          "metadata": null
+        }
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "id": "{{calls}}",
+          "name": "Calls",
+          "created_at": "2026-03-01T00:00:01Z",
+          "archived_at": null,
+          "external_connections": [],
+          "metadata": {}
+        }
+      }
+    },
+    {
+      "offset_seconds": 5,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/items/{{calls}}",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "id": "{{calls}}",
+          "name": "Calls",
+          "created_at": "2026-03-01T00:00:01Z",
+          "archived_at": null,
+          "external_connections": [],
+          "metadata": {}
+        }
+      }
+    },
+    {
+      "offset_seconds": 6,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/items",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "data": [
+            {
+              "id": "{{calls}}",
+              "name": "Calls",
+              "created_at": "2026-03-01T00:00:01Z",
+              "archived_at": null,
+              "external_connections": [],
+              "metadata": {}
+            },
+            {
+              "id": "{{storage}}",
+              "name": "Storage",
+              "created_at": "2026-03-01T00:00:00Z",
+              "archived_at": null,
+              "external_connections": [],
+              "metadata": {}
+            }
+          ],
+          "pagination_metadata": {
+            "has_more": false,
+            "next_cursor": null
+          }
+        }
+      }
+    }
+  ]
+}

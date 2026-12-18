@@ -312,14 +312,29 @@ fn execute(
 // Batch changes in a finite 30-minute window. Never schedule an unbounded
 // periodic job in an idle scope, including on a large virtual clock jump.
 fn finalized(state: &State) -> Value {
-    Value::Array(
-        state
-            .resources
-            .iter()
-            .filter(|(k, v)| k.starts_with("customer.invoice.") && v["issued_at"].is_string())
-            .map(|(_, v)| json!([v["id"], v["status"], v["paid_at"], v["credit_notes"]]))
-            .collect(),
-    )
+    let mut rows = Vec::new();
+    let mut owners = BTreeSet::new();
+    for (key, doc) in &state.resources {
+        if key.starts_with("customer.invoice.") && doc["issued_at"].is_string() {
+            rows.push(json!([
+                doc["id"],
+                doc["status"],
+                doc["paid_at"],
+                doc["credit_notes"]
+            ]));
+            if let Some(id) = doc["customer"]["id"].as_str() {
+                owners.insert(id);
+            }
+        }
+    }
+    // A formerly unmapped or excluded payer can become eligible without
+    // any change to the invoice. Watch only owners of finalized bills.
+    for id in owners {
+        if let Some(customer) = customers::resolve(state, Some(id), None) {
+            rows.push(json!([id, customer["accounting_sync_configuration"]]));
+        }
+    }
+    Value::Array(rows)
 }
 
 fn export_capacity(runtime: &Runtime) -> Result<usize> {
@@ -403,39 +418,7 @@ pub(crate) fn sweep(state: &mut State, runtime: &Runtime) -> Result<()> {
                 q.jobs.get_mut(&parent).context("Invoice job")?.source = doc.clone();
                 parent
             };
-            for attempt in doc["payment_attempts"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|v| v["succeeded"] == true)
-            {
-                sync::application(
-                    &mut q,
-                    state,
-                    &parent,
-                    connection,
-                    id,
-                    attempt,
-                    field(&doc, "payment_received_at")?.parse()?,
-                )?;
-            }
-            if let Some(receipt) = sync::manual_receipt(state, &doc, id)? {
-                let manual = json!({"id":receipt.id,"created_at":receipt.applied,"succeeded":true,
-                    "payment_provider":null,"payment_provider_id":null,"reference_id":receipt.reference,
-                    "receipt_pdf":null,"amount":receipt.amount});
-                let effective = serde_json::from_value(receipt.received.clone())?;
-                sync::application(&mut q, state, &parent, connection, id, &manual, effective)?;
-            }
-            for note in doc["credit_notes"].as_array().into_iter().flatten() {
-                if let Some(note) = state
-                    .resources
-                    .get(&format!("terms.credit_note.{}", field(note, "id")?))
-                    .filter(|n| n["voided_at"].is_null())
-                    .cloned()
-                {
-                    sync::memo(&mut q, state, &parent, &note)?;
-                }
-            }
+            related(&mut q, state, &parent, connection, &doc)?;
         }
     }
     for (id, job) in &q.jobs {
@@ -455,10 +438,129 @@ pub(crate) fn sweep(state: &mut State, runtime: &Runtime) -> Result<()> {
     q.save(state)
 }
 
+fn related(
+    q: &mut Queue,
+    state: &mut State,
+    parent: &str,
+    connection: &Connection,
+    doc: &Value,
+) -> Result<()> {
+    let id = field(doc, "id")?;
+    for attempt in doc["payment_attempts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|v| v["succeeded"] == true)
+    {
+        sync::application(
+            q,
+            state,
+            parent,
+            connection,
+            id,
+            attempt,
+            field(doc, "payment_received_at")?.parse()?,
+        )?;
+    }
+    if let Some(receipt) = sync::manual_receipt(state, doc, id)? {
+        let manual = json!({"id":receipt.id,"created_at":receipt.applied,"succeeded":true,
+                    "payment_provider":null,"payment_provider_id":null,"reference_id":receipt.reference,
+                    "receipt_pdf":null,"amount":receipt.amount});
+        let effective = serde_json::from_value(receipt.received.clone())?;
+        sync::application(q, state, parent, connection, id, &manual, effective)?;
+    }
+    for note in doc["credit_notes"].as_array().into_iter().flatten() {
+        if let Some(note) = state
+            .resources
+            .get(&format!("terms.credit_note.{}", field(note, "id")?))
+            .filter(|n| n["voided_at"].is_null())
+            .cloned()
+        {
+            sync::memo(q, state, parent, &note)?;
+        }
+    }
+    Ok(())
+}
+
+// Keep the stable reference and attempt history. The replacement becomes
+// visible on acceptance, and only its acknowledgment releases the children.
+fn resync(state: &mut State, runtime: &Runtime, operation: &str) -> Result<()> {
+    let mut queue = Queue::load(state)?;
+    let parent = queue.jobs.get(operation).context("Unknown invoice job")?;
+    ensure!(
+        parent.kind == Kind::Invoice && parent.acknowledged,
+        "Expected a synced accounting invoice"
+    );
+    let cfg = settings(runtime.providers())?;
+    let connection = cfg
+        .accounting
+        .get(&parent.destination)
+        .context("Accounting connection")?;
+    let doc = state
+        .resources
+        .get(&format!("customer.invoice.{}", parent.resource))
+        .filter(|doc| matches!(doc["status"].as_str(), Some("paid" | "issued" | "synced")))
+        .context("Expected a finalized invoice")?
+        .clone();
+    let customer = customers::resolve(state, doc["customer"]["id"].as_str(), None)
+        .context("Missing customer")?;
+    ensure!(customer["accounting_sync_configuration"]["excluded"] != true);
+    // Include payments and notes posted since the last scheduled sweep.
+    related(&mut queue, state, operation, connection, &doc)?;
+    for job in queue
+        .jobs
+        .values_mut()
+        .filter(|j| j.id == operation || j.dependency.as_deref() == Some(operation))
+    {
+        if sync::memo_voided(state, job) {
+            continue;
+        }
+        job.replacing = queue.records.get(&job.key()).map(|r| r.id.clone());
+        job.acknowledged = false;
+        job.due = Some(state.now());
+    }
+    state.schedule(state.now(), 30, operation, None, JobKind::Provider)?;
+    queue.save(state)
+}
+
+// The original webhook stays frozen. Derive the accounting history from
+// terminal attempts, including a retry that has been queued but not run.
+fn attempts(job: &Work) -> Value {
+    let mut rows = json!(job.attempts);
+    if matches!(
+        job.kind,
+        Kind::Customer
+            | Kind::Invoice
+            | Kind::Transaction
+            | Kind::CreditNote
+            | Kind::DeleteCreditNote
+    ) {
+        let mut newer_success = false;
+        let mut retried = job.due.is_some();
+        for (index, attempt) in job.attempts.iter().enumerate().rev() {
+            if attempt.event.is_some() {
+                let success = matches!(attempt.outcome, Outcome::Accepted | Outcome::Reconciled);
+                rows[index]["status"] = json!(match (success, newer_success, retried) {
+                    (true, true, _) => "resynced",
+                    (true, false, _) => "synced",
+                    (false, _, true) => "retried",
+                    (false, _, false) => "failed",
+                });
+                newer_success |= success;
+            }
+            retried = true;
+        }
+    }
+    rows
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Action {
     Sweep,
+    Resync {
+        operation: String,
+    },
     Retry {
         operation: String,
         bank: Option<String>,
@@ -477,6 +579,7 @@ impl Action {
     pub(crate) fn apply(self, state: &mut State, runtime: &Runtime) -> Result<Value> {
         match self {
             Self::Sweep => sweep(state, runtime)?,
+            Self::Resync { operation } => resync(state, runtime, &operation)?,
             Self::Retry { operation, bank } => {
                 let mut queue = Queue::load(state)?;
                 queue.retry(state, &operation)?;
@@ -514,7 +617,7 @@ impl Action {
                     .map(|j| {
                         json!({"id":j.id,"kind":j.kind,
                     "resource":j.resource,"destination":j.destination,"due":j.due,
-                    "acknowledged":j.acknowledged,"suspended":j.suspended,"attempts":j.attempts})
+                    "acknowledged":j.acknowledged,"suspended":j.suspended,"attempts":attempts(j)})
                     })
                     .collect();
                 return Ok(json!({"jobs":jobs}));

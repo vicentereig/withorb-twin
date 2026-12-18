@@ -244,7 +244,9 @@ fn t6_open_and_issued_backfill_reflection_and_revert() {
 
 #[test]
 fn top_up_release_on_public_payment_once() {
-    let s = Server::configured(None, config(json!(["declined", "succeeded"])));
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("topup.db");
+    let s = Server::configured(Some(&db), config(json!(["declined", "succeeded"])));
     let c = stripe(&s);
     s.entry(&c, json!({"entry_type":"increment","amount":6}));
     s.post(
@@ -254,17 +256,70 @@ fn top_up_release_on_public_payment_once() {
     );
     let spend = || s.entry(&c, json!({"entry_type":"decrement","amount":1}));
     spend();
+    assert_eq!(s.balance(&c)["balance"], 5);
     assert_eq!(s.balance(&c)["pending_payment_balance"], 10);
+    let p = path(&s.get("/invoices")["data"][0]);
+    let declined = s.get(&p);
+    assert_eq!(declined["status"], "issued");
+    assert_eq!(declined["amount_due"], "2.00");
+    assert_eq!(declined["payment_attempts"][0]["succeeded"], false);
+    assert_eq!(
+        declined["auto_collection"]["next_attempt_at"],
+        "2026-03-02T00:00:00Z"
+    );
     spend();
+    let pending = s.balance(&c);
+    assert_eq!(pending["balance"], 4);
+    assert_eq!(pending["pending_payment_balance"], 10);
     let docs = s.get("/invoices");
-    assert_eq!(docs["data"].as_array().unwrap().len(), 1);
-    let p = path(&docs["data"][0]);
-    assert_eq!(s.get(&p)["amount_due"], "2.00");
-    assert_eq!(s.get(&p)["payment_attempts"][0]["succeeded"], false);
+    assert_eq!(docs["data"], json!([declined]));
+    assert_eq!(s.get(&p), declined);
     let pay = format!("{p}/pay");
-    assert_eq!(ok(&s, &pay, Value::Null)["status"], "paid");
-    s.call("POST", &pay, Value::Null, &[], 400);
+    // Fail the SQLite write after the simulated gateway accepted payment.
+    // No application, released credits, callback or replay entry may survive.
+    let before = s.runtime().read(|st| Ok(json!(st))).unwrap();
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.execute_batch("CREATE TRIGGER stop_commit BEFORE UPDATE ON twin_v1 BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;").unwrap();
+    let keyed = |status| {
+        s.call(
+            "POST",
+            &pay,
+            Value::Null,
+            &[("Idempotency-Key", "topup")],
+            status,
+        )
+    };
+    let aborted = keyed(500);
+    sql.execute_batch("DROP TRIGGER stop_commit").unwrap();
+    assert_eq!(aborted.headers["transient-error"], "true");
+    assert_eq!(
+        aborted.body["type"],
+        "https://docs.withorb.com/reference/error-responses#500-internal-server-error"
+    );
+    assert_eq!(s.runtime().read(|st| Ok(json!(st))).unwrap(), before);
+    assert_eq!(s.get(&p), declined);
+    assert_eq!(s.balance(&c), pending);
+    let committed = keyed(200);
+    assert!(!committed.headers.contains_key("idempotent-replayed"));
+    let paid = committed.body;
+    assert_eq!(paid["status"], "paid");
+    assert_eq!(paid["payment_attempts"][0]["succeeded"], true);
+    assert!(paid["auto_collection"]["next_attempt_at"].is_null());
+    assert_eq!(s.get(&p), paid);
+    let released = s.balance(&c);
+    assert_eq!(released["balance"], 14);
+    assert_eq!(released["pending_payment_balance"], 0);
+    let replay = keyed(200);
+    assert_eq!(replay.headers["idempotent-replayed"], "true");
+    assert_eq!(replay.body, paid);
+    assert_eq!(s.get(&p), paid);
+    assert_eq!(s.balance(&c), released);
+    rejected(&s, &pay, Value::Null, &paid);
+    assert_eq!(s.balance(&c), released);
     advance(&s, "2026-03-12T00:00:00Z");
+    assert_eq!(s.get(&p), paid);
+    assert_eq!(s.get("/invoices")["data"], json!([paid]));
+    assert_eq!(dispatches(&s, Kind::Charge), 2);
     assert_eq!(s.balance(&c)["balance"], 14);
     assert_eq!(s.balance(&c)["pending_payment_balance"], 0);
     assert_eq!(s.get(&p)["payment_attempts"].as_array().unwrap().len(), 2);

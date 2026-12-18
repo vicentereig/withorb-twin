@@ -4,6 +4,11 @@ mod common;
 #[allow(dead_code)]
 #[path = "common/control.rs"]
 mod control;
+#[path = "webhooks/receiver.rs"]
+mod receiver;
+#[path = "vcr/strict.rs"]
+mod strict;
+
 use common::{Options, Twin};
 use control::Client;
 use serde_json::{Value, json};
@@ -29,6 +34,64 @@ fn client(db: Option<&Path>) -> Client {
         }}),
     );
     c
+}
+
+// Synthetic wire expectations. Only the local dispatcher fixes the error text.
+#[track_caller]
+fn invalid(response: Value, field: &str) {
+    assert_eq!(
+        response,
+        json!({
+            "status":400,"type":"https://docs.withorb.com/reference/error-responses#400-request-validation-errors",
+            "title":"Invalid request","detail":"Invalid request",
+            "validation_errors":[format!("Invalid or missing {field}")]
+        })
+    );
+}
+
+fn missing(t: &Twin, path: &str) {
+    assert_eq!(
+        call(t, "GET", path, Value::Null, 404),
+        json!({
+            "status":404,"type":"https://docs.withorb.com/reference/error-responses#404-resource-not-found",
+            "title":"Catalog resource not found","detail":"Catalog resource not found"
+        })
+    );
+}
+
+fn duplicate(response: Value) {
+    assert_eq!(
+        response,
+        json!({"status":400,"type":"https://docs.withorb.com/reference/error-responses#400-duplicate-resource-creation",
+        "title":"External ID already exists","detail":"External ID already exists"})
+    );
+}
+
+fn observe(c: &Client, event: &str) -> (receiver::Recorder, String) {
+    let url = "https://catalog.example.invalid/changes";
+    let endpoint = post(
+        &c.twin,
+        "/webhook_endpoints",
+        json!({
+        "url":url,"payload_style":"expanded","enabled_event_types":[event]}),
+    );
+    (
+        receiver::Recorder::attach(c, url, []),
+        endpoint["secret"].as_str().unwrap().into(),
+    )
+}
+
+fn plan_paths(plan: &Value, by_alias: bool) -> (String, String) {
+    let direct = format!("/plans/{}", id(plan));
+    let external = format!(
+        "/plans/external_plan_id/{}",
+        plan["external_plan_id"].as_str().unwrap()
+    );
+    if by_alias {
+        (external, direct)
+    } else {
+        (direct, external)
+    }
 }
 
 fn call(t: &Twin, method: &str, path: &str, body: Value, status: u16) -> Value {
@@ -183,16 +246,21 @@ fn license_fee_allows_ordinary_and_eligible_unit_usage_only() {
 
 #[test]
 fn license_checks_apply_to_resulting_terms_and_preserve_failed_drafts() {
+    license_draft(false);
+    license_draft(true);
+}
+
+fn license_draft(by_alias: bool) {
     let c = client(None);
     let t = &c.twin;
     let item = item(t);
     let plan = post(
         t,
         "/plans",
-        json!({"name":"Seats","currency":"USD",
+        json!({"name":"Seats","external_plan_id":"seats-plan","currency":"USD",
         "prices":[license_fee(&item,"Original")]}),
     );
-    let root = format!("/plans/{}", id(&plan));
+    let (root, alternate) = plan_paths(&plan, by_alias);
     let versions = format!("{root}/versions");
     let draft = format!("{root}/draft");
     let publish = format!("{draft}/publish");
@@ -208,20 +276,36 @@ fn license_checks_apply_to_resulting_terms_and_preserve_failed_drafts() {
         400,
     );
     assert_eq!(t.get("/prices/external_price_id/extra").status, 404);
-    assert_eq!(t.get(&format!("{versions}/2")).status, 404);
+    missing(t, &format!("{versions}/2"));
     assert_eq!(get(t, &root), plan);
 
     let saved = put(t, &draft, json!({"add_prices":[extra]}));
-    call(t, "POST", &publish, json!({"set_as_default":true}), 400);
+    let mut broken = license_fee(&item, "No type");
+    broken["license_allocation_price"]
+        .as_object_mut()
+        .unwrap()
+        .remove("license_type_id");
+    invalid(
+        call(t, "PUT", &draft, json!({"add_prices":[broken]}), 400),
+        "license_type_id",
+    );
+    assert_eq!(get(t, &format!("{alternate}/draft")), saved);
+    invalid(
+        call(t, "POST", &publish, json!({"set_as_default":true}), 400),
+        "license_type_id",
+    );
     assert_eq!(get(t, &draft), saved);
-    assert_eq!(t.get(&format!("{versions}/2")).status, 404);
+    missing(t, &format!("{versions}/2"));
     assert_eq!(get(t, &root)["version"], 1);
+    assert_eq!(get(t, &root)["prices"], original["prices"]);
     let mut replacement = license_fee(&item, "Replacement");
     replacement["replaces_price_id"] = plan["prices"][0]["id"].clone();
     let repaired = put(t, &draft, json!({"replace_prices":[replacement]}));
     let published = post(t, &publish, json!({"set_as_default":true}));
     assert_eq!(published["prices"], repaired["prices"]);
     assert_eq!(get(t, &root)["version"], 2);
+    missing(t, &draft);
+    assert_eq!(get(t, &format!("{alternate}/versions/2")), published);
     assert_eq!(get(t, &format!("{versions}/1")), original);
 }
 
@@ -261,13 +345,17 @@ fn shared_price_keeps_its_id_after_item_archive_and_restart() {
     assert_eq!(p["metadata"], json!({"one":"1"}));
     assert_eq!(p["unit_config"], price["unit_config"]);
     // The pinned schema rejects guide-only direct references.
-    call(
-        t,
-        "POST",
-        "/plans",
-        json!({"name":"Invalid","currency":"USD","prices":[{"price_id":id(&price)}]}),
-        400,
+    invalid(
+        call(
+            t,
+            "POST",
+            "/plans",
+            json!({"name":"Invalid","currency":"USD","prices":[{"price_id":id(&price)},add(&item,"Inline")]}),
+            400,
+        ),
+        "body.prices",
     );
+    assert_eq!(get(t, "/plans")["data"], json!([]));
     call(
         t,
         "POST",
@@ -355,7 +443,7 @@ fn dimensional_batch_is_ordered_atomic_and_filtered() {
         "tiers":[{"first_unit":0,"last_unit":10},{"first_unit":10,"last_unit":null}],
         "prices":[{"name":"West","dimension_values":["west","s"],"amounts":[0.5,0.1]},
                   {"dimension_values":["east","m"],"amounts":[3]}]});
-    call(t, "POST", &path, batch.clone(), 400);
+    invalid(call(t, "POST", &path, batch.clone(), 400), "amounts");
     assert_eq!(get(t, alias)["price_count"], 0);
     assert_eq!(get(t, &path)["data"], json!([]));
     batch["prices"][1]["amounts"] = json!([3, 1]);
@@ -396,11 +484,16 @@ fn dimensional_batch_is_ordered_atomic_and_filtered() {
         )["price_count"],
         4
     );
-    assert_eq!(t.get(alias).status, 404);
+    missing(t, alias);
     assert_eq!(
         put(t, &root, json!({"metadata":{"key":"ok"}}))["metadata"]["key"],
         "ok"
     );
+    let zones = "/dimensional_price_groups/external_dimensional_price_group_id/zones";
+    assert_eq!(get(t, zones), get(t, &root));
+    let edited = put(t, zones, json!({"metadata":{"key":null}}));
+    assert_eq!(edited["metadata"], json!({}));
+    assert_eq!(get(t, &root), edited);
     let list = get(t, "/dimensional_price_groups?billable_metric_id=calls");
     assert_eq!(list["data"][0], get(t, &root));
     assert_eq!(
@@ -433,64 +526,183 @@ fn dimensional_batch_is_ordered_atomic_and_filtered() {
 }
 
 #[test]
+fn catalog_05_integral_version_numbers_preserve_exact_selection() {
+    let c = client(None);
+    let t = &c.twin;
+    let item = item(t);
+    let plan = post(
+        t,
+        "/plans",
+        json!({"name":"Integral","external_plan_id":"integral","currency":"USD","prices":[add(&item,"A")]}),
+    );
+    let (root, alias) = plan_paths(&plan, false);
+    let versions = format!("{root}/versions");
+    let promote = format!("{alias}/set_default_version");
+    // This fraction rounds to 2 in binary64, but is not a valid version.
+    let fraction: Value = serde_json::from_str(r#"{"version":2.000000000000000001}"#).unwrap();
+    call(t, "POST", &versions, fraction.clone(), 400);
+    missing(t, &format!("{alias}/versions/2"));
+    assert_eq!(get(t, &root), plan);
+
+    let two = post(
+        t,
+        &versions,
+        json!({"version":2.0,"add_prices":[add(&item,"B")],"set_as_default":false}),
+    );
+    assert_eq!(two["version"], 2);
+    assert_eq!(get(t, &format!("{alias}/versions/2")), two);
+    call(t, "POST", &promote, fraction, 400);
+    assert_eq!(get(t, &root), plan);
+    let exact = serde_json::from_str(r#"{"version":20e-1}"#).unwrap();
+    let promoted = call(t, "POST", &promote, exact, 200);
+    assert_eq!(promoted["version"], 2);
+    assert_eq!(promoted["prices"], two["prices"]);
+    assert_eq!(get(t, &root), promoted);
+    assert_eq!(get(t, &format!("{versions}/1"))["prices"], plan["prices"]);
+}
+
+#[test]
 fn replacement_draft_overlays_latest_and_leaves_default_pinned() {
-    let t = &Twin::start();
+    version_draft(false);
+    version_draft(true);
+}
+
+fn version_draft(by_alias: bool) {
+    let c = client(None);
+    let t = &c.twin;
     let item = item(t);
     let plan = post(
         t,
         "/plans",
         json!({"name":"Starter","external_plan_id":"starter","currency":"USD","prices":[add(&item,"A")]}),
     );
-    let root = format!("/plans/{}", id(&plan));
-    let alias = "/plans/external_plan_id/starter";
+    let (root, alternate) = plan_paths(&plan, by_alias);
     let draft = format!("{root}/draft");
-    let other = format!("{alias}/draft");
+    let other = format!("{alternate}/draft");
     let versions = format!("{root}/versions");
     let one = get(t, &format!("{versions}/1"));
-    assert_eq!(t.get(&draft).status, 404);
-    call(t, "POST", &versions, json!({"version":3}), 400);
+    missing(t, &draft);
+    invalid(
+        call(t, "POST", &versions, json!({"version":3}), 400),
+        "version",
+    );
+    assert_eq!(get(t, &root), plan);
     let two = post(
         t,
         &versions,
-        json!({"version":2,"add_prices":[add(&item,"B")]}),
+        json!({"version":2,"set_as_default":false,"add_prices":[add(&item,"B")]}),
     );
-    assert_eq!(get(t, &format!("{alias}/versions/2")), two);
-    assert_eq!(get(t, alias)["version"], 1);
+    assert_eq!(get(t, &format!("{alternate}/versions/2")), two);
+    assert_eq!(get(t, &alternate)["version"], 1);
+    let customer = post(
+        t,
+        "/customers",
+        json!({"name":"Buyer","email":"buyer@example.invalid"}),
+    );
+    let sub = post(
+        t,
+        "/subscriptions",
+        json!({"customer_id":id(&customer),"plan_id":id(&plan)}),
+    );
+    assert_eq!(sub["plan"]["version"], 1);
+    let (recorder, secret) = observe(&c, "plan.version_created");
     let first = put(
         t,
         &draft,
         json!({"description":"old","add_prices":[add(&item,"C")]}),
     );
+    assert_eq!(get(t, &other), first);
+    assert_eq!(first["prices"].as_array().unwrap().len(), 3);
     let second = put(
         t,
         &other,
-        json!({"description":"new","remove_prices":[{"price_id":one["prices"][0]["id"]}]}),
+        json!({"remove_prices":[{"price_id":one["prices"][0]["id"]}]}),
     );
     assert_eq!(second["prices"], json!([two["prices"][1]]));
     assert_eq!(second["base_version"], 2);
+    assert_eq!(second["plan_id"], plan["id"]);
+    assert_eq!(second["description"], Value::Null);
     assert_eq!(get(t, &draft), second);
     assert_eq!(get(t, &other), second);
     assert_eq!(get(t, &root)["has_draft"], true);
-    call(
-        t,
-        "POST",
-        &format!("{alias}/versions"),
-        json!({"version":3}),
-        400,
+    invalid(
+        call(
+            t,
+            "POST",
+            &format!("{alternate}/versions"),
+            json!({"version":3}),
+            400,
+        ),
+        "version",
     );
-    let three = post(t, &format!("{other}/publish"), Value::Null);
+    assert_eq!(get(t, &draft), second);
+    missing(t, &format!("{versions}/3"));
+    let publish = |promote: bool| {
+        t.call(
+            &format!("{other}/publish"),
+            Options {
+                method: "POST",
+                headers: &[("Idempotency-Key", "publish-v3")],
+                body: Some(json!({"set_as_default":promote})),
+                ..Default::default()
+            },
+        )
+    };
+    let result = publish(false);
+    assert_eq!(result.status, 201);
+    assert_eq!(result.headers["idempotency-key"], "publish-v3");
+    assert!(!result.headers.contains_key("idempotent-replayed"));
+    let three = result.body;
+    assert_eq!(three["prices"], second["prices"]);
+    assert_eq!(get(t, &root)["has_draft"], false);
+    c.ok(json!({"op":"advance","to":"2026-03-02T23:00:00Z"}));
+    let conflict = publish(true);
+    assert_eq!(conflict.status, 409);
+    assert_eq!(
+        conflict.body,
+        json!({"status":409,"type":"https://docs.withorb.com/reference/error-responses#409-resource-conflict",
+        "title":"Request key already in use","detail":"Request key already in use"})
+    );
+    assert_eq!(get(t, &root), plan);
+    let retry = publish(false);
+    assert_eq!(retry.status, 201);
+    assert_eq!(retry.headers["idempotent-replayed"], "true");
+    assert_eq!(retry.headers["idempotency-key"], "publish-v3");
+    assert_eq!(retry.body, three);
+    c.ok(json!({"op":"drain","limit":500}));
+    let event = recorder.next().checked(&secret);
+    assert_eq!(event["type"], "plan.version_created");
+    assert_eq!(event["plan"]["id"], id(&plan));
+    assert_eq!(event["properties"]["plan_version_number"], 3);
+    recorder.empty();
+    missing(t, &format!("{versions}/4"));
     assert_eq!(three["version"], 3);
     assert_eq!(get(t, &format!("{versions}/3")), three);
     assert_eq!(get(t, &format!("{versions}/1")), one);
     assert_eq!(get(t, &root), plan);
-    assert_eq!(t.get(&draft).status, 404);
+    missing(t, &draft);
     let dropped = &first["prices"][2];
     assert_eq!(get(t, &format!("/prices/{}", id(dropped))), *dropped);
-    let promote = format!("{alias}/set_default_version");
-    call(t, "POST", &promote, json!({"version":4}), 400);
+    let promote = format!("{alternate}/set_default_version");
+    invalid(
+        call(t, "POST", &promote, json!({"version":4}), 400),
+        "version",
+    );
+    assert_eq!(get(t, &root), plan);
+    let promoted = call(t, "POST", &promote, json!({"version":3}), 200);
+    assert_eq!(promoted["version"], 3);
+    assert_eq!(get(t, &root), promoted);
+    assert_eq!(promoted["prices"], three["prices"]);
+    invalid(
+        call(t, "POST", &promote, json!({"version":4}), 400),
+        "version",
+    );
+    assert_eq!(get(t, &root), promoted);
+    let pinned = get(t, &format!("/subscriptions/{}", id(&sub)));
+    assert_eq!(pinned["plan"]["version"], 1);
     assert_eq!(
-        call(t, "POST", &promote, json!({"version":3}), 200)["version"],
-        3
+        pinned["price_intervals"][0]["price"]["id"],
+        one["prices"][0]["id"]
     );
     assert_eq!(
         call(
@@ -504,16 +716,21 @@ fn replacement_draft_overlays_latest_and_leaves_default_pinned() {
     );
     let four = post(
         t,
-        &format!("{alias}/versions"),
+        &format!("{alternate}/versions"),
         json!({"version":4,"set_as_default":true}),
     );
     assert_eq!(four["prices"], three["prices"]);
-    assert_eq!(get(t, alias)["version"], 4);
+    assert_eq!(get(t, &alternate)["version"], 4);
     assert_eq!(get(t, &format!("{versions}/2")), two);
 }
 
 #[test]
 fn invalid_publication_retains_draft_and_discard_retains_price() {
+    archive_draft(false);
+    archive_draft(true);
+}
+
+fn archive_draft(by_alias: bool) {
     let c = client(None);
     let t = &c.twin;
     let item = item(t);
@@ -522,39 +739,58 @@ fn invalid_publication_retains_draft_and_discard_retains_price() {
         "/plans",
         json!({"name":"Base","external_plan_id":"plan","currency":"USD","prices":[]}),
     );
-    let root = format!("/plans/{}", id(&plan));
+    let (root, alternate) = plan_paths(&plan, by_alias);
     let draft = format!("{root}/draft");
-    let alias = "/plans/external_plan_id/plan/draft";
-    let saved = put(
+    let alternate = format!("{alternate}/draft");
+    let group = post(
         t,
-        &draft,
-        json!({"add_prices":[add(&item,"Archived before publish")]}),
+        "/dimensional_price_groups",
+        json!({
+        "name":"New","dimensions":["region"],"billable_metric_id":"calls"}),
     );
+    let g = format!("/dimensional_price_groups/{}", id(&group));
+    let mut usage = json!({"name":"Archived before publish","item_id":item,"cadence":"monthly",
+        "model_type":"unit","unit_config":{"unit_amount":"0.015"},"billable_metric_id":"calls",
+        "dimensional_price_configuration":{"dimensional_price_group_id":id(&group),"dimension_values":["west"]}});
+    let saved = put(t, &draft, json!({"add_prices":[{"price":usage}]}));
     let added = &saved["prices"][0];
-    call(
-        t,
-        "POST",
-        &format!("/items/{item}/archive"),
-        Value::Null,
-        200,
+    assert_eq!(get(t, &g)["price_count"], 1);
+    let active = get(t, &format!("{g}/prices"));
+    assert_eq!(active["data"], json!([added]));
+    c.ok(json!({"op":"advance","to":"2026-03-01T00:01:00Z"}));
+    let archive = format!("/items/{item}/archive");
+    let archived = call(t, "POST", &archive, Value::Null, 200);
+    assert_eq!(archived["archived_at"], "2026-03-01T00:01:00Z");
+    invalid(call(t, "POST", &archive, Value::Null, 400), "item_id");
+    assert_eq!(get(t, &format!("/items/{item}")), archived);
+    usage["currency"] = json!("USD");
+    invalid(call(t, "POST", "/prices", usage, 400), "item_id");
+    assert_eq!(get(t, &g)["price_count"], 0);
+    assert_eq!(get(t, &format!("{g}/prices"))["data"], json!([]));
+    for status in ["archived", "all"] {
+        assert_eq!(get(t, &format!("{g}/prices?status={status}")), active);
+    }
+    invalid(
+        call(
+            t,
+            "POST",
+            &format!("{draft}/publish"),
+            json!({"set_as_default":true}),
+            400,
+        ),
+        "price_id",
     );
-    call(
-        t,
-        "POST",
-        &format!("{draft}/publish"),
-        json!({"set_as_default":true}),
-        400,
-    );
-    assert_eq!(get(t, alias), saved);
-    assert_eq!(t.get(&format!("{root}/versions/2")).status, 404);
-    call(t, "DELETE", alias, Value::Null, 204);
-    assert_eq!(t.get(&draft).status, 404);
+    assert_eq!(get(t, &alternate), saved);
+    assert_eq!(get(t, &root)["has_draft"], true);
+    missing(t, &format!("{root}/versions/2"));
+    call(t, "DELETE", &alternate, Value::Null, 204);
+    missing(t, &draft);
     assert_eq!(get(t, &format!("/prices/{}", id(added))), *added);
     assert_eq!(get(t, &root), plan);
-    put(t, alias, json!({"description":"second draft"}));
+    put(t, &alternate, json!({"description":"second draft"}));
     call(t, "DELETE", &draft, Value::Null, 204);
     call(t, "DELETE", &draft, Value::Null, 404);
-    put(t, alias, json!({"description":"third draft"}));
+    put(t, &alternate, json!({"description":"third draft"}));
     assert_eq!(
         post(
             t,
@@ -568,6 +804,11 @@ fn invalid_publication_retains_draft_and_discard_retains_price() {
 
 #[test]
 fn phase_prices_and_adjustments_follow_lineage_across_versions() {
+    phase_lineage(false);
+    phase_lineage(true);
+}
+
+fn phase_lineage(by_alias: bool) {
     let t = &Twin::start();
     let item = item(t);
     let mut first = unit(&item, "Intro");
@@ -575,14 +816,17 @@ fn phase_prices_and_adjustments_follow_lineage_across_versions() {
     let plan = post(
         t,
         "/plans",
-        json!({"name":"Ramp","currency":"USD",
+        json!({"name":"Ramp","external_plan_id":"ramp","currency":"USD",
         "plan_phases":[{"order":1,"duration":2,"duration_unit":"monthly"},{"order":2,"duration":null}],
         "prices":[{"price":first,"plan_phase_order":1},{"price":unit(&item,"Regular"),"plan_phase_order":2}],
         "adjustments":[{"plan_phase_order":1,"adjustment":{"adjustment_type":"percentage_discount",
             "percentage_discount":0.2,"applies_to_price_ids":["intro"]}}]}),
     );
-    let root = format!("/plans/{}", id(&plan));
+    let (root, alternate) = plan_paths(&plan, by_alias);
     let versions = format!("{root}/versions");
+    let one = get(t, &format!("{alternate}/versions/1"));
+    assert_eq!(plan["version"], 1);
+    assert_eq!(one["adjustments"][0]["percentage_discount"], 0.2);
     let old = id(&plan["prices"][0]);
     let discount = id(&plan["adjustments"][0]);
     assert_eq!(plan["adjustments"][0]["applies_to_price_ids"], json!([old]));
@@ -592,20 +836,20 @@ fn phase_prices_and_adjustments_follow_lineage_across_versions() {
             json!([plan["prices"][i]["id"]])
         );
     }
-    call(
-        t,
-        "POST",
-        &versions,
-        json!({"version":2,"remove_prices":[{"price_id":old,"plan_phase_order":2}]}),
-        400,
-    );
-    call(
-        t,
-        "POST",
-        &versions,
-        json!({"version":2,"remove_prices":[{"price_id":old,"plan_phase_order":1}]}),
-        400,
-    );
+    for (phase, field) in [(2, "price_id"), (1, "applies_to_price_ids")] {
+        invalid(
+            call(
+                t,
+                "POST",
+                &versions,
+                json!({"version":2,"remove_prices":[{"price_id":old,"plan_phase_order":phase}]}),
+                400,
+            ),
+            field,
+        );
+        missing(t, &format!("{versions}/2"));
+        assert_eq!(get(t, &format!("{versions}/1")), one);
+    }
     let two = post(
         t,
         &versions,
@@ -618,7 +862,14 @@ fn phase_prices_and_adjustments_follow_lineage_across_versions() {
     assert_eq!(two["adjustments"][0]["applies_to_price_ids"], json!([new]));
     assert_eq!(two["adjustments"][0]["filters"][0]["values"], json!([new]));
     assert_eq!(two["plan_phases"][0]["price_ids"], json!([new]));
+    assert_eq!(two["plan_phases"][1], one["plan_phases"][1]);
+    assert_eq!(two["prices"][1], one["prices"][1]);
+    assert_eq!(get(t, &format!("{alternate}/versions/2")), two);
+    assert_eq!(get(t, &format!("{versions}/1")), one);
     assert_eq!(get(t, &root), plan);
+    let renamed = put(t, &root, json!({"name":"New ramp"}));
+    assert_eq!(get(t, &alternate), renamed);
+    assert_eq!(renamed["name"], "New ramp");
     let three = post(
         t,
         &versions,
@@ -643,6 +894,7 @@ fn phase_prices_and_adjustments_follow_lineage_across_versions() {
     assert_eq!(four["plan_phases"][0]["price_ids"], json!([]));
     assert_eq!(get(t, &format!("{versions}/2")), two);
     assert_eq!(get(t, &root)["prices"], four["prices"]);
+    assert_eq!(get(t, &alternate)["name"], "New ramp");
 }
 
 #[test]
@@ -685,6 +937,18 @@ fn aliases_filters_metadata_and_creation_boundaries() {
         json!([get(t, &root)])
     );
     let page = get(t, "/plans?limit=1&status=active");
+    assert_eq!(page["data"], json!([changed]));
+    assert_eq!(
+        get(
+            t,
+            "/plans?created_at%5Bgte%5D=2026-03-02T00:00:00Z&status=active"
+        )["data"],
+        json!([changed])
+    );
+    assert_eq!(
+        get(t, "/plans?created_at%5Blt%5D=2026-03-02T00:00:00Z")["data"],
+        json!([get(t, &root)])
+    );
     let cursor = page["pagination_metadata"]["next_cursor"].as_str().unwrap();
     let page2 = get(t, &format!("/plans?status=active&cursor={cursor}"));
     assert_eq!(page2["data"], json!([get(t, &root)]));
@@ -763,6 +1027,8 @@ fn dimensional_dry_run_rollback_tiny_rates_and_checkpoint() {
         "external_dimensional_price_group_id":alias,"billable_metric_id":"metric_synthetic"})
     };
     let g = post(t, groups, make_group("first"));
+    duplicate(call(t, "POST", groups, make_group("first"), 400));
+    assert_eq!(get(t, groups)["data"], json!([g]));
     let other = post(t, groups, make_group("second"));
     let root = format!("{groups}/{}", id(&g));
     let path = format!("{root}/prices");
@@ -802,5 +1068,215 @@ fn dimensional_dry_run_rollback_tiny_rates_and_checkpoint() {
     assert_eq!(get(t, &root)["price_count"], 1);
     c.ok(json!({"op":"restore","label":"group"}));
     assert_eq!(get(t, &root), g);
-    assert_eq!(post(t, &path, batch), actual);
+    assert_eq!(post(t, &path, batch.clone()), actual);
+    // Duplicate tuples are unresolved on hosted Orb. Locally they get distinct IDs.
+    let duplicate = post(t, &path, batch);
+    assert_ne!(duplicate["data"][0]["id"], actual["data"][0]["id"]);
+    assert_eq!(get(t, &root)["price_count"], 2);
+    let rows = get(t, &path);
+    for expected in [actual, duplicate] {
+        assert!(
+            rows["data"]
+                .as_array()
+                .unwrap()
+                .contains(&expected["data"][0])
+        );
+    }
+}
+
+#[test]
+fn catalog_01_item_connections_and_metadata_replay() {
+    let tape = serde_json::from_str(include_str!("parity/41/items.json")).unwrap();
+    let path = "/items/{{calls}}";
+    let create = |body: Value| {
+        json!({"method":"POST","account":"synthetic","target":"/items",
+        "headers":{"idempotency-key":"calls-item"},"body":body})
+    };
+    let calls = create(json!({"name":"Calls","metadata":{"a":"1","b":"2"}}));
+    let read =
+        |target: &str| json!({"method":"GET","account":"synthetic","headers":{},"target":target});
+    let edit = |body: Value| json!({"method":"PUT","account":"synthetic","headers":{},"target":path,"body":body});
+    let stripe = json!({"external_connection_name":"stripe","external_entity_id":"inert-stripe"});
+    let anrok = json!({"external_connection_name":"anrok","external_entity_id":"inert-anrok"});
+    let requests = [
+        (
+            0,
+            json!({"method":"POST","account":"synthetic","headers":{},"target":"/items","body":{"name":"Storage"}}),
+        ),
+        (1, calls.clone()),
+        (2, calls),
+        (2, create(json!({"name":"Changed"}))),
+        (2, read(path)),
+        (3, edit(json!({"external_connections":[stripe,anrok]}))),
+        (3, read(path)),
+        (
+            4,
+            edit(json!({"external_connections":[anrok],"metadata":{"a":null}})),
+        ),
+        (4, read(path)),
+        (
+            5,
+            edit(json!({"external_connections":null,"metadata":null})),
+        ),
+        (5, read(path)),
+        (6, read("/items")),
+    ];
+    let replies = strict::replay("catalog-items", &tape, &requests).unwrap();
+    assert_eq!(replies[1]["body"], replies[4]["body"]);
+    assert_eq!(
+        replies[11]["body"]["data"],
+        json!([replies[10]["body"], replies[0]["body"]])
+    );
+}
+
+#[test]
+fn catalog_03_exact_dimensional_rates_and_boundaries() {
+    let c = client(None);
+    let t = &c.twin;
+    let item = item(t);
+    let group = post(
+        t,
+        "/dimensional_price_groups",
+        json!({
+        "name":"Precision","dimensions":["region"],"billable_metric_id":"calls"}),
+    );
+    let path = format!("/dimensional_price_groups/{}/prices", id(&group));
+    let rate: Value = serde_json::from_str("1.234567890123456789e-9").unwrap();
+    let mut batch = json!({"item_id":item,"currency":"USD","cadence":"monthly","model_type":"tiered",
+        "tiers":[{"first_unit":0,"last_unit":9007199254740992_u64},
+                 {"first_unit":9007199254740993_u64,"last_unit":null}],
+        "prices":[{"dimension_values":["west"],"amounts":[rate,1]}]});
+    // Adjacent integers above 2^53 must not compare equal.
+    invalid(call(t, "POST", &path, batch.clone(), 400), "first_unit");
+    assert_eq!(get(t, &path)["data"], json!([]));
+    batch["tiers"][1]["first_unit"] = batch["tiers"][0]["last_unit"].clone();
+    let prices = post(t, &path, batch);
+    assert_eq!(
+        prices["data"][0]["tiered_config"]["tiers"][0]["unit_amount"],
+        "0.000000001234567890123456789"
+    );
+    assert_eq!(get(t, &path)["data"], prices["data"]);
+}
+
+#[test]
+fn catalog_03_subscription_override_stays_out_of_group() {
+    let c = client(None);
+    let t = &c.twin;
+    let item = item(t);
+    let group = post(
+        t,
+        "/dimensional_price_groups",
+        json!({
+        "name":"Traffic","dimensions":["region"],"billable_metric_id":"calls"}),
+    );
+    let root = format!("/dimensional_price_groups/{}", id(&group));
+    let path = format!("{root}/prices?status=all");
+    let mut usage = json!({"name":"West","item_id":item,"cadence":"monthly",
+        "model_type":"unit","unit_config":{"unit_amount":"0.015"},"billable_metric_id":"calls",
+        "dimensional_price_configuration":{"dimensional_price_group_id":id(&group),"dimension_values":["west"]}});
+    let plan = post(
+        t,
+        "/plans",
+        json!({"name":"Standard","currency":"USD","prices":[{"price":usage}]}),
+    );
+    let published = &plan["prices"][0];
+    assert_eq!(get(t, &path)["data"], json!([published]));
+    let customer = post(
+        t,
+        "/customers",
+        json!({"name":"Buyer","email":"buyer@example.invalid"}),
+    );
+    usage["unit_config"]["unit_amount"] = json!("0.01");
+    let sub = post(
+        t,
+        "/subscriptions",
+        json!({"customer_id":id(&customer),"plan_id":id(&plan),
+        "replace_prices":[{"replaces_price_id":id(published),"price":usage}]}),
+    );
+    let interval = &sub["price_intervals"][0]["price"];
+    assert_ne!(id(interval), id(published));
+    assert_eq!(interval["unit_config"]["unit_amount"], "0.01");
+    assert_eq!(get(t, &root)["price_count"], 1);
+    assert_eq!(get(t, &path)["data"], json!([published]));
+    assert_eq!(
+        get(t, &format!("/prices/{}", id(interval)))["unit_config"],
+        interval["unit_config"]
+    );
+    call(
+        t,
+        "POST",
+        &format!("/items/{item}/archive"),
+        Value::Null,
+        200,
+    );
+    assert_eq!(get(t, &root)["price_count"], 0);
+    assert_eq!(
+        get(t, &format!("{root}/prices?status=archived"))["data"],
+        json!([published])
+    );
+}
+
+#[test]
+fn catalog_02_standalone_price_edits_preserve_terms_and_emit_once() {
+    let c = client(None);
+    let t = &c.twin;
+    let item = item(t);
+    let (recorder, secret) = observe(&c, "price.edited");
+    let def = json!({"model_type":"unit","name":"Calls","item_id":item,"cadence":"monthly",
+        "unit_config":{"unit_amount":"0.015"},"fixed_price_quantity":2,"currency":"USD","external_price_id":"calls"});
+    let price = post(t, "/prices", def.clone());
+    let path = format!("/prices/{}", id(&price));
+    let alias = "/prices/external_price_id/calls";
+    let check = |row: &Value| {
+        assert_eq!(get(t, &path), *row);
+        assert_eq!(get(t, alias), *row);
+        assert_eq!(get(t, "/prices")["data"], json!([row]));
+        assert_eq!(row["unit_config"], def["unit_config"]);
+        assert_eq!(row["currency"], "USD");
+        assert_eq!(row["fixed_price_quantity"], 2);
+        assert_eq!(id(row), id(&price));
+    };
+    check(&price);
+    duplicate(call(t, "POST", "/prices", def.clone(), 400));
+    check(&price);
+    for url in [alias, path.as_str()] {
+        invalid(
+            call(
+                t,
+                "PUT",
+                url,
+                json!({"metadata":{"lost":"yes"},"unit_config":{"unit_amount":"8"}}),
+                400,
+            ),
+            "body",
+        );
+        check(&price);
+    }
+    c.ok(json!({"op":"drain","limit":500}));
+    recorder.empty();
+    let changes = json!({"metadata":{"a":"1"}});
+    let tagged = put(t, alias, changes.clone());
+    check(&tagged);
+    assert_eq!(put(t, &path, changes), tagged);
+    check(&tagged);
+    c.ok(json!({"op":"drain","limit":500}));
+    let event = recorder.next().checked(&secret);
+    assert_eq!(event["type"], "price.edited");
+    assert_eq!(event["price"], tagged);
+    assert_eq!(
+        event["properties"]["previous_attributes"],
+        json!({"metadata":{}})
+    );
+    recorder.empty();
+    let cleared = put(t, &path, json!({"metadata":null}));
+    assert_eq!(cleared, price);
+    check(&price);
+    c.ok(json!({"op":"drain","limit":500}));
+    let event = recorder.next().checked(&secret);
+    assert_eq!(event["price"], price);
+    assert_eq!(
+        event["properties"]["previous_attributes"]["metadata"],
+        tagged["metadata"]
+    );
+    recorder.empty();
 }

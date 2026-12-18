@@ -65,15 +65,17 @@ impl Account<'_> {
             actor: &actor,
         };
         let amount = positive(&body["amount"])?;
-        let mut unit = body["currency"].as_str().unwrap_or(DEFAULT_UNIT).to_owned();
+        // Resolve the default before looking up a block. Neither an ID nor
+        // an expiry selector can switch the write to another pricing unit.
+        let unit = body["currency"].as_str().unwrap_or(DEFAULT_UNIT);
         let kind = body["entry_type"].as_str().context("entry type")?;
         let result = match kind {
             "increment" | "decrement" => {
-                self.validate_unit(&unit)?;
+                self.validate_unit(unit)?;
                 if kind == "increment" {
-                    self.grant(&unit, amount, posting, None, None)?
+                    self.grant(unit, amount, posting, None, None)?
                 } else {
-                    self.debit(&unit, amount, posting, None)?
+                    self.debit(unit, amount, posting, None)?
                         .context("missing debit")?
                 }
             }
@@ -84,13 +86,12 @@ impl Account<'_> {
                 let mut matches = self.book.blocks.iter().enumerate().filter(|(_, b)| {
                     !b.deleted
                         && id.is_none_or(|v| v == b.id)
-                        && body["currency"].as_str().is_none_or(|u| u == b.unit)
+                        && b.unit == unit
                         && (body.get("expiry_date").is_none() || b.expiry == expiry)
                 });
                 let (i, b) = matches.next().context("source block")?;
                 ensure!(matches.next().is_none());
-                unit = b.unit.clone();
-                let start = self.total(&unit);
+                let start = self.total(unit);
                 let reference = b.reference();
                 match kind {
                     "amendment" => {
@@ -108,7 +109,7 @@ impl Account<'_> {
                         self.book.blocks[i].spent -= amount;
                         self.book.blocks[i].balance += amount;
                         self.entry(
-                            &unit,
+                            unit,
                             reference,
                             amount,
                             start,
@@ -139,7 +140,7 @@ impl Account<'_> {
                         self.book.blocks[i].balance -= amount;
                         self.insert(moved)?;
                         let row = self.entry(
-                            &unit,
+                            unit,
                             reference,
                             amount,
                             start,
@@ -157,7 +158,7 @@ impl Account<'_> {
                 }
             }
         };
-        self.evaluate(&unit)?;
+        self.evaluate(unit)?;
         Ok(result)
     }
 

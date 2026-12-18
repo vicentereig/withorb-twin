@@ -285,6 +285,49 @@ fn evidence(name: &'static str, steps: &[Value]) -> Check<()> {
             at: START.into(),
         });
     }
+    // A denied write is never an interface claim. Check these independently
+    // so two fresh runs that both skipped the same rejection cannot agree.
+    let denied: &[&str] = match name {
+        "T1-east" | "T1-west" => &["ingest", "issue-invoice"],
+        "T3" => &[
+            "fetch-subscription",
+            "update-subscription",
+            "apply-subscription-change",
+            "fetch-subscription",
+            "apply-subscription-change",
+            "fetch-subscription",
+            "apply-subscription-change",
+        ],
+        "T5" => &["cancel-subscription"],
+        "T6-open" | "T6-issued" => &["ingest"],
+        "onboarding" => &["issue-invoice", "pay-invoice"],
+        _ => &[],
+    };
+    if !denied.is_empty() {
+        let mut remaining = denied.iter();
+        for (i, step) in steps.iter().enumerate() {
+            let op = step["operation"].as_str().unwrap();
+            if step["claim"].is_null()
+                && !matches!(op, "fixture" | "advance")
+                && remaining.next().copied() != Some(op)
+            {
+                return Err(Difference {
+                    scenario: name,
+                    step: i + 1,
+                    field: "unexpected rejection",
+                    at: step["at"].as_str().unwrap().into(),
+                });
+            }
+        }
+        if remaining.next().is_some() {
+            return Err(Difference {
+                scenario: name,
+                step: steps.len() + 1,
+                field: "missing rejection",
+                at: steps.last().unwrap()["at"].as_str().unwrap().into(),
+            });
+        }
+    }
     // A replay is required even if a future client accidentally stops sending
     // it and therefore records a shorter, internally consistent manifest.
     if name == "usage" {
@@ -306,8 +349,21 @@ fn evidence(name: &'static str, steps: &[Value]) -> Check<()> {
     // replay and branch calls themselves if a client emits a shorter trace.
     // A denied attempt never substitutes for a successful replay.
     let repeated: &[(&str, usize)] = match name {
-        "T1-east" | "T1-west" => &[("HTTP ingest", 3), ("HTTP issue-invoice", 2)],
-        "T5" => &[("HTTP cancel-subscription", 3)],
+        "T1-east" | "T1-west" => &[("HTTP ingest", 4), ("HTTP issue-invoice", 2)],
+        "T2-utc" | "T2-pacific" => &[("HTTP fetch-subscription-usage", 4)],
+        "T3" => &[
+            ("HTTP list-subscription-changes", 5),
+            ("HTTP apply-subscription-change", 1),
+        ],
+        "T4" => &[("HTTP fetch-customer-credits-ledger", 2)],
+        "T5" => &[
+            ("HTTP cancel-subscription", 3),
+            ("HTTP fetch-credit-note", 3),
+        ],
+        "T6-open" | "T6-issued" => &[
+            ("HTTP search-events", 4),
+            ("HTTP fetch-subscription-usage", 3),
+        ],
         "onboarding" => &[("HTTP pay-invoice", 2)],
         "billing_documents" => &[("HTTP create-credit-note", 2)],
         "storage_parity" => &[
@@ -353,6 +409,32 @@ fn denied_or_missing_replay_cannot_satisfy_repeated_claims() {
             "repeated claim count"
         );
     }
+}
+
+#[test]
+fn successful_coverage_cannot_replace_the_failed_compensation() {
+    let name = "T5";
+    let mut steps = claims(name)
+        .into_iter()
+        .map(|key| {
+            let (kind, op) = key.split_once(' ').unwrap();
+            step(op, START, &Value::Null, Some(kind))
+        })
+        .collect::<Vec<_>>();
+    for op in ["cancel-subscription", "fetch-credit-note"] {
+        steps.extend(vec![step(op, START, &Value::Null, Some("HTTP")); 2]);
+    }
+    assert_eq!(
+        evidence(name, &steps).unwrap_err().field,
+        "missing rejection"
+    );
+    steps.push(step("cancel-subscription", START, &json!(500), None));
+    evidence(name, &steps).unwrap();
+    steps.push(step("cancel-subscription", START, &json!(500), None));
+    assert_eq!(
+        evidence(name, &steps).unwrap_err().field,
+        "unexpected rejection"
+    );
 }
 
 const PRODUCERS: &str = include_str!("../../src/alerts/producers.tsv");

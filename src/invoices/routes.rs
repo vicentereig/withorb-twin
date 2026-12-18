@@ -128,10 +128,11 @@ fn create(state: &mut State, body: &Value, cfg: &Config) -> Result<Reply> {
     doc["billing_entity_id"] = seller;
     doc["invoice_number"] = reserved_number(state, 1)?;
     commit_numbers(state, 1)?;
-    if body["memo"].is_null() {
-        doc["memo"] = cfg.settings["default_invoice_memo"].clone();
-    }
     let mut settings = json!({"net_terms":cfg.settings["net_terms"],"discount":body["discount"]});
+    if body["memo"].is_null() {
+        doc["memo"] = cfg.memo(state, &doc, &Value::Null);
+        settings["inherit_memo"] = json!(true);
+    }
     edit(&mut doc, &mut settings, body, &c, state.now())?;
     for l in array(&body["line_items"]) {
         let line = lines::manual(state, &doc, l, &cal)?;
@@ -279,7 +280,9 @@ fn list(input: &Input, state: &State) -> Result<Reply> {
         if !k.starts_with(PREFIX) || d["invoice_date"].is_null() {
             continue;
         }
-        let Some(c) = owner(state, d) else { continue };
+        let Some(c) = customers::billing_read_owner(state, d) else {
+            continue;
+        };
         if !matches_filter(input, d, &c, state.now())? {
             continue;
         }
@@ -350,6 +353,12 @@ fn dispatch(input: &Input, state: &mut State) -> Result<Reply> {
     else {
         return Ok(missing());
     };
+    if input.operation == "fetch-invoice" {
+        return Ok(match customers::billing_read_owner(state, &doc) {
+            Some(_) => read(input, doc, now),
+            None => missing(),
+        });
+    }
     let Some(c) = owner(state, &doc) else {
         return Ok(missing());
     };
@@ -360,7 +369,6 @@ fn dispatch(input: &Input, state: &mut State) -> Result<Reply> {
         .unwrap_or_else(|| json!({}));
     let mut result = None;
     match input.operation {
-        "fetch-invoice" => return Ok(read(input, doc, now)),
         "update-invoice" => edit(&mut doc, &mut settings, body, &c, now)?,
         "create-invoice-line-item" => {
             ensure!(doc["status"] == "draft");
@@ -421,6 +429,23 @@ fn dispatch(input: &Input, state: &mut State) -> Result<Reply> {
                 .unwrap()
                 .push(doc["invoice_pdf"].clone());
             doc["invoice_pdf"] = opaque(state, "pdf")?;
+            // Keep issuance evidence immutable. The local PDF stand-in pairs
+            // each new URL with the seller and memo at regeneration time.
+            let seller =
+                customers::sellers::resolve(state, doc["billing_entity_id"].as_str(), None);
+            let memo = if settings["inherit_memo"] == true {
+                cfg.memo(state, &doc, &Value::Null)
+            } else {
+                doc["memo"].clone()
+            };
+            let render = json!({"pdf":doc["invoice_pdf"],"seller":seller,"memo":memo});
+            state
+                .resources
+                .entry(format!("invoice.rendered_sellers.{i}"))
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .unwrap()
+                .push(render);
         }
         "reset-hosted-invoice-url" => rotate(state, &mut doc)?,
         _ => return Ok(missing()),

@@ -1,0 +1,65 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"GET","target":"/customers/customer-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"customer-1","currency":"USD","balance":"0.00","auto_collection":false,"email_delivery":false}}
+    },
+    {
+      "offset_seconds": 2,
+      "request": {"account":"synthetic","method":"GET","target":"/customers/customer-1/balance_transactions","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[],"pagination_metadata":{"has_more":false,"next_cursor":null}}}
+    },
+    {
+      "offset_seconds": 4,
+      "request": {"account":"synthetic","method":"POST","target":"/customers/customer-1/balance_transactions","headers":{"idempotency-key":"key-1"},"body":{"type":"increment","amount":"3.00"}},
+      "reply": {"status":200,"headers":{"idempotency-key":"key-1"},"body":{"id":"transaction-1","action":"manual_adjustment","amount":"3.00","starting_balance":"0.00","ending_balance":"3.00","type":"increment","created_at":"2026-03-01T00:00:04Z","invoice":null,"credit_note":null}}
+    },
+    {
+      "offset_seconds": 6,
+      "request": {"account":"synthetic","method":"GET","target":"/customers/customer-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"customer-1","currency":"USD","balance":"3.00","auto_collection":false,"email_delivery":false}}
+    },
+    {
+      "offset_seconds": 8,
+      "request": {"account":"synthetic","method":"GET","target":"/customers/customer-1/balance_transactions","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"id":"transaction-1","action":"manual_adjustment","amount":"3.00","starting_balance":"0.00","ending_balance":"3.00","type":"increment","created_at":"2026-03-01T00:00:04Z","invoice":null,"credit_note":null}],"pagination_metadata":{"has_more":false,"next_cursor":null}}}
+    },
+    {
+      "offset_seconds": 10,
+      "request": {"account":"synthetic","method":"POST","target":"/customers/customer-1/balance_transactions","headers":{"idempotency-key":"key-1"},"body":{"type":"increment","amount":"4.00"}},
+      "reply": {"status":409,"headers":{"idempotency-key":"key-1"},"body":{"type":"#409-resource-conflict","status":409,"title":"Request key already in use","detail":"Request key already in use"}}
+    },
+    {
+      "offset_seconds": 12,
+      "request": {"account":"synthetic","method":"GET","target":"/customers/customer-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"customer-1","currency":"USD","balance":"3.00","auto_collection":false,"email_delivery":false}}
+    },
+    {
+      "offset_seconds": 14,
+      "request": {"account":"synthetic","method":"GET","target":"/customers/customer-1/balance_transactions","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"id":"transaction-1","action":"manual_adjustment","amount":"3.00","starting_balance":"0.00","ending_balance":"3.00","type":"increment","created_at":"2026-03-01T00:00:04Z","invoice":null,"credit_note":null}],"pagination_metadata":{"has_more":false,"next_cursor":null}}}
+    },
+    {
+      "offset_seconds": 16,
+      "request": {"account":"synthetic","method":"POST","target":"/customers/customer-1/balance_transactions","headers":{"idempotency-key":"key-1"},"body":{"type":"increment","amount":"3.00"}},
+      "reply": {"status":200,"headers":{"idempotency-key":"key-1","idempotent-replayed":"true"},"body":{"id":"transaction-1","action":"manual_adjustment","amount":"3.00","starting_balance":"0.00","ending_balance":"3.00","type":"increment","created_at":"2026-03-01T00:00:04Z","invoice":null,"credit_note":null}}
+    },
+    {
+      "offset_seconds": 18,
+      "request": {"account":"synthetic","method":"GET","target":"/customers/customer-1","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"id":"customer-1","currency":"USD","balance":"3.00","auto_collection":false,"email_delivery":false}}
+    },
+    {
+      "offset_seconds": 20,
+      "request": {"account":"synthetic","method":"GET","target":"/customers/customer-1/balance_transactions","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"id":"transaction-1","action":"manual_adjustment","amount":"3.00","starting_balance":"0.00","ending_balance":"3.00","type":"increment","created_at":"2026-03-01T00:00:04Z","invoice":null,"credit_note":null}],"pagination_metadata":{"has_more":false,"next_cursor":null}}}
+    }
+  ]
+}

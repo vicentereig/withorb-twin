@@ -49,11 +49,19 @@ pub fn report(
     let mut previous = BTreeMap::<&str, Schedule>::new();
     let mut events = Vec::new();
     let mut days = BTreeMap::<_, Movement>::new();
-    for rev in book
+    let revisions = book
         .revisions
         .iter()
-        .filter(|r| r.line.currency == currency)
-    {
+        .filter(|r| r.line.currency == currency);
+    // Link accrued service to its eventual invoice only on dates that were
+    // open when the link arrived. Later revisions must not move this cutoff.
+    let mut invoices = BTreeMap::new();
+    for rev in revisions.clone() {
+        if rev.line.dimensions.contains_key(&Axis::Invoice) {
+            invoices.entry(&rev.line.id).or_insert(rev);
+        }
+    }
+    for rev in revisions {
         let line = &rev.line;
         let next = line.schedule(rev.invoice_basis.as_ref())?;
         let mut diff = next.clone();
@@ -79,12 +87,16 @@ pub fn report(
             if m == Movement::default() {
                 continue;
             }
-            days.entry((at, &line.id, note.clone()))
+            let dimensions = invoices
+                .get(&line.id)
+                .filter(|r| r.first_open.is_none_or(|d| at >= d))
+                .map_or(&line.dimensions, |r| &r.line.dimensions);
+            days.entry((at, &line.id, note.clone(), dimensions))
                 .or_default()
                 .add(&m);
             if at >= start {
                 events.push(json!({"source":rev.source,"recorded":rev.recorded,"line":line.id,
-                    "start":line.start,"end":line.end,"dimensions":line.dimensions,"credit_note":note,"date":at,"original_dates":delta.originals,
+                    "start":line.start,"end":line.end,"dimensions":dimensions,"credit_note":note,"date":at,"original_dates":delta.originals,
                     "catch_up":catch_up,"obligated":display(&m.obligated),"recognized":display(&m.earned),"billed":display(&m.billed)}));
             }
         }
@@ -93,12 +105,7 @@ pub fn report(
     let mut totals = Totals::default();
     let mut balances = BTreeMap::<_, Amount>::new();
     let mut groups = BTreeMap::<_, Totals>::new();
-    let lines: BTreeMap<_, _> = book
-        .revisions
-        .iter()
-        .map(|r| (&r.line.id, &r.line.dimensions))
-        .collect();
-    for ((day, id, note), movement) in days {
+    for ((day, id, note, dimensions), movement) in days {
         let balance = balances.entry(id).or_default();
         if day >= start {
             let period = if monthly {
@@ -113,7 +120,7 @@ pub fn report(
                         *a,
                         match a {
                             Axis::CreditNote => note.clone(),
-                            _ => lines[id].get(a).cloned(),
+                            _ => dimensions.get(a).cloned(),
                         },
                     )
                 })

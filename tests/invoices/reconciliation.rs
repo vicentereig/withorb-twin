@@ -2415,3 +2415,117 @@ fn same_instant_crossings_keep_separate_usage_when_regular_draft_changes() {
         assert_eq!(s.get(&path(&second)), second);
     }
 }
+
+// INVOICES-03/05. Same two metered charges, first with no reports and then
+// with 30 units each. A line minimum keeps its zero-quantity line visible.
+// An invoice minimum contributes to the total even if both lines are hidden.
+#[test]
+fn upcoming_minimum_visibility_and_equal_shortfall() {
+    for invoice_level in [false, true] {
+        let s = Server::open(None);
+        s.customer("a");
+        let mut compute = usage(&s);
+        compute["price"]["reference_id"] = json!("compute");
+        let mut storage = compute.clone();
+        storage["price"]["name"] = json!("Storage");
+        storage["price"]["reference_id"] = json!("storage");
+        let mut minimum = json!({"adjustment_type":"minimum","minimum_amount":"100",
+            "currency":"USD","item_id":compute["price"]["item_id"],"is_invoice_level":invoice_level});
+        if invoice_level {
+            minimum["applies_to_all"] = json!(true);
+        } else {
+            minimum["applies_to_price_ids"] = json!(["compute"]);
+        }
+        let body = plan(
+            &s,
+            json!([compute, storage]),
+            json!([{"adjustment":minimum}]),
+        );
+        let sub = s.post("/subscriptions", body);
+        let url = format!("/invoices/upcoming?subscription_id={}", id(&sub));
+        let full = s.get(&url);
+        assert!(full.get("invoice_date").is_none());
+        assert_eq!(full["target_date"], END);
+        assert_eq!(full["service_period_start"], START);
+        assert_eq!(full["service_period_end"], END);
+        assert_eq!(full["subtotal"], "0.00");
+        assert_eq!(full["total"], "100.00");
+        assert_eq!(full["hidden_line_item_count"], 0);
+        let lines = full["line_items"].as_array().unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| l["quantity"] == 0));
+        let mut visible = full.clone();
+        visible["hidden_line_item_count"] = json!(if invoice_level { 2 } else { 1 });
+        visible["line_items"] = if invoice_level {
+            json!([])
+        } else {
+            let protected = lines.iter().find(|l| l["name"] == "Calls").unwrap();
+            assert_eq!(protected["amount"], "100.00");
+            json!([protected])
+        };
+        assert_eq!(
+            s.get(&format!("{url}&include_zero_quantity_line_items=false")),
+            visible
+        );
+        assert_eq!(s.get(&url), full);
+        if invoice_level {
+            report(&s, "two-prices", START, 30);
+            let projected = s.get(&url);
+            advance(&s, READY);
+            let issued = &s.get("/invoices")["data"][0];
+            assert_eq!(s.get(&path(issued)), *issued);
+            for doc in [&projected, issued] {
+                assert_eq!(doc["subtotal"], "60.00");
+                assert_eq!(doc["total"], "100.00");
+                let lines = doc["line_items"].as_array().unwrap();
+                assert_eq!(lines.len(), 2);
+                for line in lines {
+                    assert_eq!(line["subtotal"], "30.00");
+                    assert_eq!(line["adjustments"][0]["adjustment_type"], "minimum");
+                    assert_eq!(line["adjustments"][0]["amount"], "20.00");
+                    assert_eq!(line["amount"], "50.00");
+                }
+            }
+        }
+    }
+}
+
+// INVOICES-05. sources/llms-full.txt 17291–17321, plus $30 customer cash.
+#[test]
+fn virtual_prepaid_then_conversion_tax_and_cash() {
+    let s = Server::configured(
+        None,
+        json!({"providers":{"invoices":{"tax_fraction":"0.10"}}}),
+    );
+    let c = s.customer("a");
+    s.entry(
+        &c,
+        json!({"entry_type":"increment","currency":"tokens","amount":1000}),
+    );
+    s.cash(&c, "increment", "30");
+    let mut calls = usage(&s);
+    calls["price"]["currency"] = json!("tokens");
+    calls["price"]["conversion_rate"] = json!(0.5);
+    let sub = sub(&s, json!([calls]));
+    report(&s, "units", START, 1500);
+    let projected = s.get(&format!("/invoices/upcoming?subscription_id={}", id(&sub)));
+    assert_eq!(projected["total"], "250.00");
+    assert_eq!(s.get(&c)["balance"], "30.00");
+    advance(&s, READY);
+    let issued = &s.get("/invoices")["data"][0];
+    assert_eq!(s.get(&path(issued)), *issued);
+    assert_eq!(issued["currency"], "USD");
+    let line = &issued["line_items"][0];
+    assert_eq!(line["adjusted_subtotal"], "1500.00");
+    assert_eq!(line["credits_applied"], "1000.00");
+    assert_eq!(line["amount"], "250.00");
+    assert_eq!(line["tax_amounts"][0]["amount"], "25.00");
+    assert_eq!(issued["total"], "275.00");
+    assert_eq!(issued["amount_due"], "245.00");
+    assert_eq!(s.get(&c)["balance"], "0.00");
+    assert_eq!(
+        s.get(&format!("{c}/credits/balance?currency=tokens"))["balance"],
+        0
+    );
+    assert_eq!(rows(&s.get(&format!("{c}/balance_transactions"))).len(), 2);
+}

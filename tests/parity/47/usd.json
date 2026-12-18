@@ -1,0 +1,880 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers",
+        "headers": {},
+        "body": {
+          "name": "Synthetic",
+          "email": "a@example.invalid",
+          "currency": "USD",
+          "external_customer_id": "shared"
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {},
+        "body": {
+          "accounting_sync_configuration": null,
+          "additional_emails": [],
+          "auto_collection": false,
+          "auto_issuance": null,
+          "automatic_tax_enabled": false,
+          "balance": "0.00",
+          "billing_address": null,
+          "billing_entity_id": null,
+          "created_at": "2026-03-01T00:00:00Z",
+          "currency": "USD",
+          "default_payment_method": null,
+          "email": "a@example.invalid",
+          "email_delivery": false,
+          "exempt_from_automated_tax": null,
+          "external_customer_id": "shared",
+          "hierarchy": {
+            "children": [],
+            "parent": null
+          },
+          "id": "{{customer}}",
+          "metadata": {},
+          "name": "Synthetic",
+          "payment_configuration": null,
+          "payment_provider": null,
+          "payment_provider_id": null,
+          "portal_url": "https://portal.invalid/1e5a6c4c89b46614331e2f86b66efb538cccd6f81ea54f1068f9a1473eff5e08",
+          "reporting_configuration": null,
+          "shipping_address": null,
+          "tax_id": null,
+          "tax_ids": [],
+          "timezone": "UTC"
+        }
+      },
+      "bind": {
+        "/body/id": "{{customer}}"
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}/credits/ledger?currency=USD",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "data": [],
+          "pagination_metadata": {
+            "has_more": false,
+            "next_cursor": null
+          }
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers/external_customer_id/shared/credits/ledger_entry",
+        "headers": {},
+        "body": {
+          "entry_type": "increment",
+          "currency": "USD",
+          "amount": 2
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {},
+        "body": {
+          "id": "{{entry1}}",
+          "ledger_sequence_number": 1,
+          "entry_status": "committed",
+          "entry_type": "increment",
+          "created_at": "2026-03-01T00:00:00Z",
+          "currency": "USD",
+          "amount": 2,
+          "starting_balance": 0,
+          "ending_balance": 2,
+          "description": null,
+          "metadata": {},
+          "customer": {
+            "id": "{{customer}}",
+            "external_customer_id": "shared"
+          },
+          "actor": {
+            "type": "api_key",
+            "name": null,
+            "id": "{{actor}}"
+          },
+          "credit_block": {
+            "id": "{{first}}",
+            "expiry_date": null,
+            "per_unit_cost_basis": null,
+            "filters": []
+          }
+        }
+      },
+      "bind": {
+        "/body/id": "{{entry1}}",
+        "/body/credit_block/id": "{{first}}",
+        "/body/actor/id": "{{actor}}"
+      }
+    },
+    {
+      "offset_seconds": 1,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers/external_customer_id/shared/credits/ledger_entry",
+        "headers": {},
+        "body": {
+          "entry_type": "increment",
+          "currency": "USD",
+          "amount": 6
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {},
+        "body": {
+          "id": "{{entry2}}",
+          "ledger_sequence_number": 2,
+          "entry_status": "committed",
+          "entry_type": "increment",
+          "created_at": "2026-03-01T00:00:01Z",
+          "currency": "USD",
+          "amount": 6,
+          "starting_balance": 2,
+          "ending_balance": 8,
+          "description": null,
+          "metadata": {},
+          "customer": {
+            "id": "{{customer}}",
+            "external_customer_id": "shared"
+          },
+          "actor": {
+            "type": "api_key",
+            "name": null,
+            "id": "{{actor}}"
+          },
+          "credit_block": {
+            "id": "{{second}}",
+            "expiry_date": null,
+            "per_unit_cost_basis": null,
+            "filters": []
+          }
+        }
+      },
+      "bind": {
+        "/body/id": "{{entry2}}",
+        "/body/credit_block/id": "{{second}}"
+      }
+    },
+    {
+      "offset_seconds": 1,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}/credits?currency=USD",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "data": [
+            {
+              "id": "{{second}}",
+              "expiry_date": null,
+              "per_unit_cost_basis": null,
+              "filters": [],
+              "balance": 6,
+              "metadata": {},
+              "status": "active",
+              "credit_block_source": "manual",
+              "credit_allocation": null,
+              "credit_commitment": null,
+              "maximum_initial_balance": 6,
+              "effective_date": "2026-03-01T00:00:00Z"
+            },
+            {
+              "id": "{{first}}",
+              "expiry_date": null,
+              "per_unit_cost_basis": null,
+              "filters": [],
+              "balance": 2,
+              "metadata": {},
+              "status": "active",
+              "credit_block_source": "manual",
+              "credit_allocation": null,
+              "credit_commitment": null,
+              "maximum_initial_balance": 2,
+              "effective_date": "2026-03-01T00:00:00Z"
+            }
+          ],
+          "pagination_metadata": {
+            "has_more": false,
+            "next_cursor": null
+          }
+        }
+      }
+    },
+    {
+      "offset_seconds": 1,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}/credits/balance?currency=USD",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "currency": "USD",
+          "balance": 8,
+          "pending_payment_balance": 0,
+          "next_expiry_date": null,
+          "next_expiry_balance": null
+        }
+      }
+    },
+    {
+      "offset_seconds": 2,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers/external_customer_id/shared/credits/ledger_entry",
+        "headers": {
+          "idempotency-key": "split-usd"
+        },
+        "body": {
+          "entry_type": "decrement",
+          "currency": "USD",
+          "amount": 5
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {
+          "idempotency-key": "split-usd"
+        },
+        "body": {
+          "id": "{{entry4}}",
+          "ledger_sequence_number": 4,
+          "entry_status": "committed",
+          "entry_type": "decrement",
+          "created_at": "2026-03-01T00:00:02Z",
+          "currency": "USD",
+          "amount": 3,
+          "starting_balance": 6,
+          "ending_balance": 3,
+          "description": null,
+          "metadata": {},
+          "customer": {
+            "id": "{{customer}}",
+            "external_customer_id": "shared"
+          },
+          "actor": {
+            "type": "api_key",
+            "name": null,
+            "id": "{{actor}}"
+          },
+          "credit_block": {
+            "id": "{{second}}",
+            "expiry_date": null,
+            "per_unit_cost_basis": null,
+            "filters": []
+          },
+          "price_id": null,
+          "invoice_id": null,
+          "event_id": null
+        }
+      },
+      "bind": {
+        "/body/id": "{{entry4}}"
+      }
+    },
+    {
+      "offset_seconds": 3,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers/external_customer_id/shared/credits/ledger_entry",
+        "headers": {
+          "idempotency-key": "split-usd"
+        },
+        "body": {
+          "entry_type": "decrement",
+          "currency": "USD",
+          "amount": 5
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {
+          "idempotency-key": "split-usd",
+          "idempotent-replayed": "true"
+        },
+        "body": {
+          "id": "{{entry4}}",
+          "ledger_sequence_number": 4,
+          "entry_status": "committed",
+          "entry_type": "decrement",
+          "created_at": "2026-03-01T00:00:02Z",
+          "currency": "USD",
+          "amount": 3,
+          "starting_balance": 6,
+          "ending_balance": 3,
+          "description": null,
+          "metadata": {},
+          "customer": {
+            "id": "{{customer}}",
+            "external_customer_id": "shared"
+          },
+          "actor": {
+            "type": "api_key",
+            "name": null,
+            "id": "{{actor}}"
+          },
+          "credit_block": {
+            "id": "{{second}}",
+            "expiry_date": null,
+            "per_unit_cost_basis": null,
+            "filters": []
+          },
+          "price_id": null,
+          "invoice_id": null,
+          "event_id": null
+        }
+      }
+    },
+    {
+      "offset_seconds": 3,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}/credits/ledger?currency=USD&entry_type=decrement",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "data": [
+            {
+              "id": "{{entry4}}",
+              "ledger_sequence_number": 4,
+              "entry_status": "committed",
+              "entry_type": "decrement",
+              "created_at": "2026-03-01T00:00:02Z",
+              "currency": "USD",
+              "amount": 3,
+              "starting_balance": 6,
+              "ending_balance": 3,
+              "description": null,
+              "metadata": {},
+              "customer": {
+                "id": "{{customer}}",
+                "external_customer_id": "shared"
+              },
+              "actor": {
+                "type": "api_key",
+                "name": null,
+                "id": "{{actor}}"
+              },
+              "credit_block": {
+                "id": "{{second}}",
+                "expiry_date": null,
+                "per_unit_cost_basis": null,
+                "filters": []
+              },
+              "price_id": null,
+              "invoice_id": null,
+              "event_id": null
+            },
+            {
+              "id": "{{entry3}}",
+              "ledger_sequence_number": 3,
+              "entry_status": "committed",
+              "entry_type": "decrement",
+              "created_at": "2026-03-01T00:00:02Z",
+              "currency": "USD",
+              "amount": 2,
+              "starting_balance": 8,
+              "ending_balance": 6,
+              "description": null,
+              "metadata": {},
+              "customer": {
+                "id": "{{customer}}",
+                "external_customer_id": "shared"
+              },
+              "actor": {
+                "type": "api_key",
+                "name": null,
+                "id": "{{actor}}"
+              },
+              "credit_block": {
+                "id": "{{first}}",
+                "expiry_date": null,
+                "per_unit_cost_basis": null,
+                "filters": []
+              },
+              "price_id": null,
+              "invoice_id": null,
+              "event_id": null
+            }
+          ],
+          "pagination_metadata": {
+            "has_more": false,
+            "next_cursor": null
+          }
+        }
+      },
+      "bind": {
+        "/body/data/1/id": "{{entry3}}"
+      }
+    },
+    {
+      "offset_seconds": 4,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers/external_customer_id/shared/credits/ledger_entry",
+        "headers": {},
+        "body": {
+          "entry_type": "amendment",
+          "currency": "USD",
+          "block_id": "{{second}}",
+          "amount": 1
+        }
+      },
+      "reply": {
+        "status": 201,
+        "headers": {},
+        "body": {
+          "id": "{{entry5}}",
+          "ledger_sequence_number": 5,
+          "entry_status": "committed",
+          "entry_type": "amendment",
+          "created_at": "2026-03-01T00:00:04Z",
+          "currency": "USD",
+          "amount": 1,
+          "starting_balance": 3,
+          "ending_balance": 4,
+          "description": null,
+          "metadata": {},
+          "customer": {
+            "id": "{{customer}}",
+            "external_customer_id": "shared"
+          },
+          "actor": {
+            "type": "api_key",
+            "name": null,
+            "id": "{{actor}}"
+          },
+          "credit_block": {
+            "id": "{{second}}",
+            "expiry_date": null,
+            "per_unit_cost_basis": null,
+            "filters": []
+          }
+        }
+      },
+      "bind": {
+        "/body/id": "{{entry5}}"
+      }
+    },
+    {
+      "offset_seconds": 4,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}/credits/ledger?currency=USD&limit=1000",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "data": [
+            {
+              "id": "{{entry5}}",
+              "ledger_sequence_number": 5,
+              "entry_status": "committed",
+              "entry_type": "amendment",
+              "created_at": "2026-03-01T00:00:04Z",
+              "currency": "USD",
+              "amount": 1,
+              "starting_balance": 3,
+              "ending_balance": 4,
+              "description": null,
+              "metadata": {},
+              "customer": {
+                "id": "{{customer}}",
+                "external_customer_id": "shared"
+              },
+              "actor": {
+                "type": "api_key",
+                "name": null,
+                "id": "{{actor}}"
+              },
+              "credit_block": {
+                "id": "{{second}}",
+                "expiry_date": null,
+                "per_unit_cost_basis": null,
+                "filters": []
+              }
+            },
+            {
+              "id": "{{entry4}}",
+              "ledger_sequence_number": 4,
+              "entry_status": "committed",
+              "entry_type": "decrement",
+              "created_at": "2026-03-01T00:00:02Z",
+              "currency": "USD",
+              "amount": 3,
+              "starting_balance": 6,
+              "ending_balance": 3,
+              "description": null,
+              "metadata": {},
+              "customer": {
+                "id": "{{customer}}",
+                "external_customer_id": "shared"
+              },
+              "actor": {
+                "type": "api_key",
+                "name": null,
+                "id": "{{actor}}"
+              },
+              "credit_block": {
+                "id": "{{second}}",
+                "expiry_date": null,
+                "per_unit_cost_basis": null,
+                "filters": []
+              },
+              "price_id": null,
+              "invoice_id": null,
+              "event_id": null
+            },
+            {
+              "id": "{{entry3}}",
+              "ledger_sequence_number": 3,
+              "entry_status": "committed",
+              "entry_type": "decrement",
+              "created_at": "2026-03-01T00:00:02Z",
+              "currency": "USD",
+              "amount": 2,
+              "starting_balance": 8,
+              "ending_balance": 6,
+              "description": null,
+              "metadata": {},
+              "customer": {
+                "id": "{{customer}}",
+                "external_customer_id": "shared"
+              },
+              "actor": {
+                "type": "api_key",
+                "name": null,
+                "id": "{{actor}}"
+              },
+              "credit_block": {
+                "id": "{{first}}",
+                "expiry_date": null,
+                "per_unit_cost_basis": null,
+                "filters": []
+              },
+              "price_id": null,
+              "invoice_id": null,
+              "event_id": null
+            },
+            {
+              "id": "{{entry2}}",
+              "ledger_sequence_number": 2,
+              "entry_status": "committed",
+              "entry_type": "increment",
+              "created_at": "2026-03-01T00:00:01Z",
+              "currency": "USD",
+              "amount": 6,
+              "starting_balance": 2,
+              "ending_balance": 8,
+              "description": null,
+              "metadata": {},
+              "customer": {
+                "id": "{{customer}}",
+                "external_customer_id": "shared"
+              },
+              "actor": {
+                "type": "api_key",
+                "name": null,
+                "id": "{{actor}}"
+              },
+              "credit_block": {
+                "id": "{{second}}",
+                "expiry_date": null,
+                "per_unit_cost_basis": null,
+                "filters": []
+              }
+            },
+            {
+              "id": "{{entry1}}",
+              "ledger_sequence_number": 1,
+              "entry_status": "committed",
+              "entry_type": "increment",
+              "created_at": "2026-03-01T00:00:00Z",
+              "currency": "USD",
+              "amount": 2,
+              "starting_balance": 0,
+              "ending_balance": 2,
+              "description": null,
+              "metadata": {},
+              "customer": {
+                "id": "{{customer}}",
+                "external_customer_id": "shared"
+              },
+              "actor": {
+                "type": "api_key",
+                "name": null,
+                "id": "{{actor}}"
+              },
+              "credit_block": {
+                "id": "{{first}}",
+                "expiry_date": null,
+                "per_unit_cost_basis": null,
+                "filters": []
+              }
+            }
+          ],
+          "pagination_metadata": {
+            "has_more": false,
+            "next_cursor": null
+          }
+        }
+      }
+    },
+    {
+      "offset_seconds": 5,
+      "request": {
+        "account": "synthetic",
+        "method": "POST",
+        "target": "/customers/external_customer_id/shared/credits/ledger_entry",
+        "headers": {},
+        "body": {
+          "entry_type": "amendment",
+          "currency": "USD",
+          "block_id": "{{second}}",
+          "amount": 3
+        }
+      },
+      "reply": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "status": 400,
+          "type": "https://docs.withorb.com/reference/error-responses#400-constraint-violation",
+          "title": "Invalid ledger operation",
+          "detail": "Invalid ledger operation"
+        }
+      }
+    },
+    {
+      "offset_seconds": 5,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}/credits/ledger?currency=USD&limit=1000",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "data": [
+            {
+              "id": "{{entry5}}",
+              "ledger_sequence_number": 5,
+              "entry_status": "committed",
+              "entry_type": "amendment",
+              "created_at": "2026-03-01T00:00:04Z",
+              "currency": "USD",
+              "amount": 1,
+              "starting_balance": 3,
+              "ending_balance": 4,
+              "description": null,
+              "metadata": {},
+              "customer": {
+                "id": "{{customer}}",
+                "external_customer_id": "shared"
+              },
+              "actor": {
+                "type": "api_key",
+                "name": null,
+                "id": "{{actor}}"
+              },
+              "credit_block": {
+                "id": "{{second}}",
+                "expiry_date": null,
+                "per_unit_cost_basis": null,
+                "filters": []
+              }
+            },
+            {
+              "id": "{{entry4}}",
+              "ledger_sequence_number": 4,
+              "entry_status": "committed",
+              "entry_type": "decrement",
+              "created_at": "2026-03-01T00:00:02Z",
+              "currency": "USD",
+              "amount": 3,
+              "starting_balance": 6,
+              "ending_balance": 3,
+              "description": null,
+              "metadata": {},
+              "customer": {
+                "id": "{{customer}}",
+                "external_customer_id": "shared"
+              },
+              "actor": {
+                "type": "api_key",
+                "name": null,
+                "id": "{{actor}}"
+              },
+              "credit_block": {
+                "id": "{{second}}",
+                "expiry_date": null,
+                "per_unit_cost_basis": null,
+                "filters": []
+              },
+              "price_id": null,
+              "invoice_id": null,
+              "event_id": null
+            },
+            {
+              "id": "{{entry3}}",
+              "ledger_sequence_number": 3,
+              "entry_status": "committed",
+              "entry_type": "decrement",
+              "created_at": "2026-03-01T00:00:02Z",
+              "currency": "USD",
+              "amount": 2,
+              "starting_balance": 8,
+              "ending_balance": 6,
+              "description": null,
+              "metadata": {},
+              "customer": {
+                "id": "{{customer}}",
+                "external_customer_id": "shared"
+              },
+              "actor": {
+                "type": "api_key",
+                "name": null,
+                "id": "{{actor}}"
+              },
+              "credit_block": {
+                "id": "{{first}}",
+                "expiry_date": null,
+                "per_unit_cost_basis": null,
+                "filters": []
+              },
+              "price_id": null,
+              "invoice_id": null,
+              "event_id": null
+            },
+            {
+              "id": "{{entry2}}",
+              "ledger_sequence_number": 2,
+              "entry_status": "committed",
+              "entry_type": "increment",
+              "created_at": "2026-03-01T00:00:01Z",
+              "currency": "USD",
+              "amount": 6,
+              "starting_balance": 2,
+              "ending_balance": 8,
+              "description": null,
+              "metadata": {},
+              "customer": {
+                "id": "{{customer}}",
+                "external_customer_id": "shared"
+              },
+              "actor": {
+                "type": "api_key",
+                "name": null,
+                "id": "{{actor}}"
+              },
+              "credit_block": {
+                "id": "{{second}}",
+                "expiry_date": null,
+                "per_unit_cost_basis": null,
+                "filters": []
+              }
+            },
+            {
+              "id": "{{entry1}}",
+              "ledger_sequence_number": 1,
+              "entry_status": "committed",
+              "entry_type": "increment",
+              "created_at": "2026-03-01T00:00:00Z",
+              "currency": "USD",
+              "amount": 2,
+              "starting_balance": 0,
+              "ending_balance": 2,
+              "description": null,
+              "metadata": {},
+              "customer": {
+                "id": "{{customer}}",
+                "external_customer_id": "shared"
+              },
+              "actor": {
+                "type": "api_key",
+                "name": null,
+                "id": "{{actor}}"
+              },
+              "credit_block": {
+                "id": "{{first}}",
+                "expiry_date": null,
+                "per_unit_cost_basis": null,
+                "filters": []
+              }
+            }
+          ],
+          "pagination_metadata": {
+            "has_more": false,
+            "next_cursor": null
+          }
+        }
+      }
+    },
+    {
+      "offset_seconds": 5,
+      "request": {
+        "account": "synthetic",
+        "method": "GET",
+        "target": "/customers/{{customer}}/credits/balance?currency=USD",
+        "headers": {}
+      },
+      "reply": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "currency": "USD",
+          "balance": 4,
+          "pending_payment_balance": 0,
+          "next_expiry_date": null,
+          "next_expiry_balance": null
+        }
+      }
+    }
+  ]
+}

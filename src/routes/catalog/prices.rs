@@ -1,4 +1,5 @@
 use super::*;
+use orb_twin::rating;
 
 const GROUP: &str = "dimensional_price_group_id";
 const ALIAS: &str = "external_dimensional_price_group_id";
@@ -18,7 +19,9 @@ pub(super) struct Price {
 
 impl Price {
     fn in_group(&self, id: &str) -> bool {
-        self.row[DIM][GROUP] == id
+        // Inline subscription overrides are still readable by price ID, but
+        // are excluded from both the group's list and its active price count.
+        !self.subscription_addon && self.row[DIM][GROUP] == id
     }
 }
 
@@ -65,15 +68,21 @@ fn tiers(rows: &[Value]) -> Result<()> {
     if rows.is_empty() {
         return Err(Invalid("tiers"));
     }
-    let mut lower = 0.0;
+    let mut lower = rating::Amount::default();
     for (i, tier) in rows.iter().enumerate() {
-        if tier["first_unit"].as_f64() != Some(lower) {
+        if rating::decimal(&tier["first_unit"]).map_err(|_| Invalid("first_unit"))? != lower {
             return Err(Invalid("first_unit"));
         }
-        match tier["last_unit"].as_f64() {
-            Some(upper) if upper > lower && i + 1 < rows.len() => lower = upper,
-            None if i + 1 == rows.len() => (),
-            _ => return Err(Invalid("last_unit")),
+        let last = &tier["last_unit"];
+        if last.is_null() != (i + 1 == rows.len()) {
+            return Err(Invalid("last_unit"));
+        }
+        if !last.is_null() {
+            let upper = rating::decimal(last).map_err(|_| Invalid("last_unit"))?;
+            if upper <= lower {
+                return Err(Invalid("last_unit"));
+            }
+            lower = upper;
         }
     }
     Ok(())
@@ -94,14 +103,26 @@ pub(super) fn decimal(value: &Value) -> Result<&str> {
     Ok(text)
 }
 
-// JSON numbers can be serialized in scientific notation. Expand exponents
-// for decimal-string prices without round-tripping integers through f64.
-fn amount_string(amount: &Value) -> String {
+// Expand exponent notation exactly. Remove the display helper's cents
+// padding without changing plain input lexemes such as 0.10.
+fn amount_string(amount: &Value) -> Result<String> {
     let text = amount.to_string();
-    if text.contains('e') {
-        return amount.as_f64().unwrap().to_string();
+    if text.contains(['e', 'E']) {
+        let value = rating::decimal(amount).map_err(|_| Invalid("amount"))?;
+        return Ok(rating::display(&value)
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .into());
     }
-    text
+    Ok(text)
+}
+
+fn duplicate_alias() -> Reply {
+    http::problem(
+        400,
+        "duplicate-resource-creation",
+        "External ID already exists",
+    )
 }
 
 impl Catalog {
@@ -186,6 +207,9 @@ impl Catalog {
                 .group_id(&Value::Null, &body[ALIAS])
                 .is_some_and(|other| other != id)
             {
+                if create {
+                    return Ok(duplicate_alias());
+                }
                 return Err(Invalid(ALIAS));
             }
         }
@@ -246,11 +270,11 @@ impl Catalog {
                 "dimensional_price_configuration":{"dimensional_price_group_id":id,"dimension_values":values}
             });
             if unit {
-                def["unit_config"] = json!({"unit_amount":amount_string(&amounts[0])});
+                def["unit_config"] = json!({"unit_amount":amount_string(&amounts[0])?});
             } else {
                 let mut priced = bounds.to_vec();
                 for (tier, amount) in priced.iter_mut().zip(amounts) {
-                    tier["unit_amount"] = json!(amount_string(amount));
+                    tier["unit_amount"] = json!(amount_string(amount)?);
                 }
                 def["tiered_config"] = json!({"tiers":priced});
             }
@@ -283,7 +307,16 @@ impl Catalog {
                 )?);
             }
             "create-price" => {
-                let id = self.insert_price(input, state, body)?;
+                let id = match self.insert_price(input, state, body) {
+                    Err(Invalid("external_price_id"))
+                        if body["external_price_id"]
+                            .as_str()
+                            .is_some_and(|alias| self.price_by_alias(alias).is_some()) =>
+                    {
+                        return Ok(duplicate_alias());
+                    }
+                    result => result?,
+                };
                 return Ok(http::json(201, self.prices[&id].row.clone()));
             }
             _ => {}

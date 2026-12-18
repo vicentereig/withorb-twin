@@ -255,3 +255,42 @@ fn copied_rule_preserves_instance_exclusions_and_crossings_across_restart() {
     assert_eq!(notices.len(), 3);
     assert_eq!(notices[2], json!([id(&two), "10", START]));
 }
+
+#[test]
+fn active_version_inheritance_rejects_toggling_an_unrelated_instance() {
+    let s = Server::open(None);
+    let (plan, metric) = catalog(&s, None);
+    let previous = subscribe(&s, &plan, "old");
+    s.post(
+        &format!("/plans/{}/versions", id(&plan)),
+        json!({"version":2,"set_as_default":true}),
+    );
+    let existing = subscribe(&s, &plan, "existing");
+    let alert = s.post(&format!("/alerts/plan_id/{}",id(&plan)),
+        json!({"type":"usage_exceeded","metric_id":metric,"thresholds":[{"value":10},{"value":20}]}));
+    assert_eq!(alert["plan"]["plan_version"], "2");
+    let new = subscribe(&s, &plan, "new");
+    let disabled = |sub: &Value| format!("{}/disable?subscription_id={}", config(&alert), id(sub));
+    let rejected = s.call("POST", &disabled(&previous), Value::Null, &[], 400);
+    assert_eq!(rejected.body, invalid_alert());
+    assert_eq!(list(&s, &previous), json!([]));
+    assert_eq!(list(&s, &existing), json!([alert]));
+    assert_eq!(list(&s, &new), json!([alert]));
+    let off = s.call("POST", &disabled(&existing), Value::Null, &[], 200);
+    assert_eq!(off.body["enabled"], false);
+    assert_eq!(list(&s, &existing), json!([off.body]));
+    assert_eq!(list(&s, &new), json!([alert]));
+    assert_eq!(s.get(&config(&alert)), alert);
+    ingest(
+        &s,
+        json!([
+            event("old", "old", 21, START),
+            event("existing", "existing", 21, START),
+            event("new", "new", 21, START)
+        ]),
+    );
+    let fired = messages(&s, "subscription.usage_exceeded");
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0]["subscription"]["id"], id(&new));
+    assert_eq!(fired[0]["properties"]["quantity_threshold"], 20);
+}

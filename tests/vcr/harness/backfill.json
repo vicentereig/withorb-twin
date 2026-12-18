@@ -1,0 +1,43 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account":"synthetic","method":"POST","target":"/events/backfills","headers":{},
+        "body":{"timeframe_start":"2026-02-01T00:00:00Z","timeframe_end":"2026-02-02T00:00:00Z","close_time":"2026-03-01T00:00:02Z"}
+      },
+      "bind": {"/body/id":"{{backfill}}"},
+      "reply": {"status":200,"headers":{},"body":{
+        "id":"{{backfill}}","created_at":"2026-03-01T00:00:00Z","customer_id":null,
+        "timeframe_start":"2026-02-01T00:00:00Z","timeframe_end":"2026-02-02T00:00:00Z",
+        "status":"pending","close_time":"2026-03-01T00:00:02Z","events_ingested":0,
+        "reverted_at":null,"replace_existing_events":true,"deprecation_filter":null
+      }}
+    },
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"GET","target":"/events/backfills/{{backfill}}","headers":{}},
+      "poll": {
+        "retry_offsets": [1,2,3],
+        "intermediate": [{"status":200,"headers":{},"body":{
+          "id":"{{backfill}}","created_at":"2026-03-01T00:00:00Z","customer_id":null,
+          "timeframe_start":"2026-02-01T00:00:00Z","timeframe_end":"2026-02-02T00:00:00Z",
+          "status":"pending","close_time":"2026-03-01T00:00:02Z","events_ingested":0,
+          "reverted_at":null,"replace_existing_events":true,"deprecation_filter":null
+        }}]
+      },
+      "reply": {"status":200,"headers":{},"body":{
+        "id":"{{backfill}}","created_at":"2026-03-01T00:00:00Z","customer_id":null,
+        "timeframe_start":"2026-02-01T00:00:00Z","timeframe_end":"2026-02-02T00:00:00Z",
+        "status":"reflected","close_time":"2026-03-01T00:00:02Z","events_ingested":0,
+        "reverted_at":null,"replace_existing_events":true,"deprecation_filter":null
+      }}
+    }
+  ]
+}

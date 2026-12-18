@@ -70,6 +70,10 @@ pub struct Work {
     pub suspended: bool,
     pub attempts: Vec<Attempt>,
     pub acknowledged: bool,
+    // Only an explicit accounting resync may replace this remote ID. Once
+    // replaced, even an unacknowledged write must reconcile by reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacing: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -222,7 +226,9 @@ impl Queue {
                 // A delete can also lose its ACK. Absence confirms the effect.
                 Outcome::Reconciled
             }
-        } else if let Some(existing) = self.records.get(&key) {
+        } else if let Some(existing) = self.records.get(&key)
+            && job.replacing.as_ref() != Some(&existing.id)
+        {
             ensure!(existing.request == request, "Provider record mismatch");
             Outcome::Reconciled
         } else {
@@ -263,14 +269,27 @@ impl Queue {
         };
         job.acknowledged = matches!(outcome, Outcome::Accepted | Outcome::Reconciled);
         job.due = None;
+        if job.acknowledged {
+            job.replacing = None;
+        }
+        // A terminal event closes the previous retry window, even if its
+        // last outcome was transient. Operator retries get a fresh window.
+        let transient = job
+            .attempts
+            .iter()
+            .rev()
+            .take_while(|a| {
+                a.event.is_none() && matches!(a.outcome, Outcome::LostAck | Outcome::Unavailable)
+            })
+            .count();
         if matches!(outcome, Outcome::LostAck | Outcome::Unavailable)
             && job.destination == "netsuite"
-            && job.attempts.len() < 3
+            && transient < 3
         {
             job.due = Some(
                 state
                     .now()
-                    .checked_add_signed(TimeDelta::seconds(5 << job.attempts.len()))
+                    .checked_add_signed(TimeDelta::seconds(5 << transient))
                     .context("Retry time overflow")?,
             );
         } else if let Some((name, fields)) = sync::event(job, &attempt, invoice.take(), customer)? {
@@ -313,6 +332,7 @@ impl Work {
             suspended: false,
             attempts: vec![],
             acknowledged: false,
+            replacing: None,
         })
     }
 

@@ -56,7 +56,7 @@ impl Plan {
             "minimum_amount":null,"maximum_amount":null,"discount":null,
             "product":{"id":state.allocate("product")?, "created_at":state.now(),"name":body["name"]}
         });
-        edit(input, &mut info, body)?;
+        edit(input, state, &mut info, body)?;
         Ok(Self {
             info,
             phases,
@@ -117,7 +117,7 @@ impl Plan {
     }
 }
 
-fn edit(input: &Input, row: &mut Value, body: &Value) -> Result<()> {
+fn edit(input: &Input, state: &mut State, row: &mut Value, body: &Value) -> Result<()> {
     if body.get("name").is_some() {
         row["name"] = json!(required(body, "name")?);
     }
@@ -131,11 +131,8 @@ fn edit(input: &Input, row: &mut Value, body: &Value) -> Result<()> {
         row["external_plan_id"] = alias.clone();
     }
     if let Some(entity) = body.get("billing_entity_id") {
-        if !entity.is_null()
-            && !input
-                .providers
-                .get("catalog")
-                .is_some_and(|p| array(&p["billing_entities"]).contains(entity))
+        if let Some(id) = entity.as_str()
+            && !orb_twin::customers::sellers::active_for_plan(input, state, id)
         {
             return Err(Invalid("billing_entity_id"));
         }
@@ -352,8 +349,8 @@ impl Catalog {
         let number = if body["plan_version_number"].is_null() {
             plan.default_version
         } else {
-            body["plan_version_number"]
-                .as_u64()
+            orb_twin::subscriptions::whole_number(&body["plan_version_number"])
+                .ok()
                 .filter(|n| (1..=plan.versions.len() as u64).contains(n))
                 .ok_or(Invalid("plan_version_number"))? as usize
         };
@@ -523,6 +520,12 @@ impl Catalog {
         let index = self.plan_index(input)?;
         let plan = &self.plans[index];
         let latest = plan.versions.len();
+        let requested_version = || {
+            orb_twin::subscriptions::whole_number(&body["version"])
+                .ok()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or(Invalid("version"))
+        };
         let op = input
             .operation
             .trim_end_matches("-external-id")
@@ -540,7 +543,7 @@ impl Catalog {
             "fetch-plan-version-draft" => return Ok(http::json(200, plan.draft(self)?)),
             "update-plan" => {
                 let prior = plan.info.clone();
-                edit(input, &mut self.plans[index].info, body)?;
+                edit(input, state, &mut self.plans[index].info, body)?;
                 let p = &self.plans[index];
                 producers::edited(
                     state,
@@ -562,11 +565,11 @@ impl Catalog {
                     return Err(Invalid("status"));
                 }
                 let old = plan.default_version;
-                self.plans[index].default_version = body["version"]
-                    .as_u64()
-                    .filter(|n| (1..=latest as u64).contains(n))
-                    .ok_or(Invalid("version"))?
-                    as usize;
+                let version = requested_version()?;
+                if !(1..=latest).contains(&version) {
+                    return Err(Invalid("version"));
+                }
+                self.plans[index].default_version = version;
                 let p = &self.plans[index];
                 if old != p.default_version {
                     producers::plan(
@@ -592,7 +595,7 @@ impl Catalog {
                     return Err(Invalid("status"));
                 }
                 if op == "create-plan-version"
-                    && (body["version"] != latest + 1 || plan.draft.is_some())
+                    && (plan.draft.is_some() || requested_version()? != latest + 1)
                 {
                     return Err(Invalid("version"));
                 }

@@ -334,6 +334,55 @@ pub fn invoices(state: &State) -> Result<Snapshot> {
     Ok(snapshot)
 }
 
+/// Private OrbInvoice snapshot for the Salesforce fixture. Use current
+/// subscription eligibility but keep the plan captured at issuance.
+pub fn salesforce_invoices(state: &State) -> Result<Snapshot> {
+    let mut snapshot = Snapshot::new();
+    let headers = invoices(state)?
+        .remove("invoice_metadata")
+        .unwrap_or_default();
+    for (id, header) in headers {
+        let Some(sid) = header["subscription_id"].as_str() else {
+            continue;
+        };
+        if header["issued_at"].is_null()
+            || !header["voided_at"].is_null()
+            || !crate::subscriptions::load(state, sid)?.is_some_and(|s| s.active(state.now()))
+        {
+            continue;
+        }
+        // The CRM schema calls for a Number. Parse the finalized invoice
+        // decimal directly, without passing through a binary float.
+        let total: serde_json::Number = field(&header, "total_with_tax")?.parse()?;
+        let mut row = json!({"total":total});
+        for key in [
+            "id",
+            "created_at",
+            "customer_id",
+            "currency",
+            "deleted_at",
+            "due_date",
+            "invoice_number",
+            "invoice_type",
+            "issued_at",
+            "memo",
+            "paid_at",
+            "plan_id",
+            "status",
+            "subscription_id",
+            "updated_at",
+            "voided_at",
+        ] {
+            row[key] = header[key].clone();
+        }
+        snapshot
+            .entry("OrbInvoice".into())
+            .or_default()
+            .insert(id, row);
+    }
+    Ok(snapshot)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Row {
     pub model: String,

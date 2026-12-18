@@ -6,6 +6,8 @@ mod common;
 mod control;
 #[path = "subscriptions/edits.rs"]
 mod edits;
+#[path = "subscriptions/parity_44.rs"]
+mod parity_44;
 #[path = "subscriptions/regressions.rs"]
 mod regressions;
 #[path = "subscriptions/targeting.rs"]

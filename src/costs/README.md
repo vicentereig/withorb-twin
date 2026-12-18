@@ -1,6 +1,8 @@
 # Daily costs
 
-Run `cargo test --frozen --test costs -- --test-threads=2` for the [synthetic Rust HTTP checks](../../tests/costs.rs). These use the production route registry, loopback and SQLite. No recordings were available. The [cost reference](../../sources/llms-full.txt#L1322), [options](../../sources/llms-full.txt#L403), [cached responses](../../sources/llms-full.txt#L383) and [grouped preview](../../sources/llms-full.txt#L24885) are pinned. The decisions below are local pending sanitized playback.
+Run `cargo test --frozen -j 2 --test costs -- --test-threads=2` for the [synthetic Rust HTTP checks](../../tests/costs.rs). These use the production route registry, loopback and SQLite. The [empty-history cassette](../../tests/parity/43/empty.json) reuses the synthetic customer creation from the [cash cassette](../../tests/vcr/harness/cash.json). Its cost requests and expected replies were written by hand. [Strict replay](../../tests/vcr/README.md) runs them against the local binary before and after restoring an empty checkpoint. No hosted observations were available.
+
+The [cost reference](../../sources/llms-full.txt#L1322), [options](../../sources/llms-full.txt#L403), [cached responses](../../sources/llms-full.txt#L383) and [grouped preview](../../sources/llms-full.txt#L24885) are pinned. The decisions below are local pending sanitized playback.
 
 ## Calendar and amounts
 

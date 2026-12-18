@@ -115,10 +115,26 @@ fn settings(provider: &str, script: Value) -> Value {
 
 #[test]
 fn void_resumes_a_stripe_retry_and_removes_only_the_accounting_memo() {
+    resumed_send(false);
+}
+
+#[test]
+fn resumed_send_reconciles_lost_ack_after_restart() {
+    resumed_send(true);
+}
+
+fn resumed_send(lost: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("resumed.sqlite");
     let mut cfg = settings("quickbooks", json!({}));
+    let outcome = if lost {
+        Outcome::LostAck
+    } else {
+        Outcome::Accepted
+    };
     cfg["providers"]["adapters"]["outcomes"]["stripe_invoice"] =
-        json!({"external_invoice":["rejected","accepted"]});
-    let s = Server::configured(None, cfg);
+        json!({"external_invoice":["rejected",outcome,"rejected"]});
+    let s = Server::configured(Some(&db), cfg.clone());
     let (doc, _) = invoice(&s, &stripe(&s), "8", 1, true);
     let path = format!("/invoices/{}", id(&doc));
     let send = operation(&s, Kind::ExternalInvoice, id(&doc));
@@ -137,11 +153,31 @@ fn void_resumes_a_stripe_retry_and_removes_only_the_accounting_memo() {
 
     void_note(&s, &note);
     drain(&s);
+    let first = read(&s);
+    assert_eq!(first.jobs[&send].attempts[1].outcome, outcome);
+    let s = if lost {
+        assert_eq!(s.get(&path)["status"], "issued");
+        drop(s);
+        let s = Server::configured(Some(&db), cfg);
+        action(&s, json!({"kind":"retry","operation":send}));
+        drain(&s);
+        assert_eq!(
+            read(&s).jobs[&send].attempts[2].outcome,
+            Outcome::Reconciled
+        );
+        s
+    } else {
+        s
+    };
     assert_eq!(s.get(&path)["status"], "synced");
     advance(&s, "2026-03-01T01:00:00Z");
     let after = read(&s);
-    assert_eq!(after.jobs[&send].attempts.len(), 2);
-    assert_eq!(after.jobs[&send].attempts[1].outcome, Outcome::Accepted);
+    assert_eq!(after.jobs[&send].attempts.len(), if lost { 3 } else { 2 });
+    assert_eq!(
+        after.record(&send).unwrap().id,
+        first.record(&send).unwrap().id
+    );
+    assert_eq!(after.records.len(), 3); // Stripe, QuickBooks customer and invoice
     assert_eq!(
         after.record(&send).unwrap().request,
         before.jobs[&send].request

@@ -1,0 +1,65 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {"method":"POST","account":"synthetic","target":"/coupons","headers":{},
+        "body":{"redemption_code":"ONCE","discount":{"discount_type":"percentage","percentage_discount":0.25},"duration_in_months":0,"max_redemptions":1}},
+      "reply": {"status":400,"headers":{},"body":{
+        "status":400,"title":"Invalid request","detail":"Invalid request",
+        "type":"https://docs.withorb.com/reference/error-responses#400-request-validation-errors",
+        "validation_errors":["Invalid or missing body.duration_in_months"]
+      }}
+    },
+    {
+      "offset_seconds": 0,
+      "request": {"method":"GET","account":"synthetic","target":"/coupons","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[],"pagination_metadata":{"has_more":false,"next_cursor":null}}}
+    },
+    {
+      "offset_seconds": 0,
+      "request": {"method":"POST","account":"synthetic","target":"/coupons","headers":{"idempotency-key":"once"},
+        "body":{"redemption_code":"ONCE","discount":{"discount_type":"percentage","percentage_discount":0.25},"duration_in_months":1,"max_redemptions":1}},
+      "bind": {"/body/id":"{{coupon}}"},
+      "reply": {"status":201,"headers":{"idempotency-key":"once"},"body":{
+        "id":"{{coupon}}","archived_at":null,"times_redeemed":0,"redemption_code":"ONCE",
+        "discount":{"discount_type":"percentage","percentage_discount":0.25},"duration_in_months":1,"max_redemptions":1
+      }}
+    },
+    {
+      "offset_seconds": 1,
+      "request": {"method":"POST","account":"synthetic","target":"/coupons","headers":{"idempotency-key":"once"},
+        "body":{"redemption_code":"ONCE","discount":{"discount_type":"percentage","percentage_discount":0.25},"duration_in_months":1,"max_redemptions":1}},
+      "reply": {"status":201,"headers":{"idempotency-key":"once","idempotent-replayed":"true"},"body":{
+        "id":"{{coupon}}","archived_at":null,"times_redeemed":0,"redemption_code":"ONCE",
+        "discount":{"discount_type":"percentage","percentage_discount":0.25},"duration_in_months":1,"max_redemptions":1
+      }}
+    },
+    {
+      "offset_seconds": 2,
+      "request": {"method":"POST","account":"synthetic","target":"/coupons/{{coupon}}/archive","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{
+        "id":"{{coupon}}","archived_at":"2026-03-01T00:00:02Z","times_redeemed":0,"redemption_code":"ONCE",
+        "discount":{"discount_type":"percentage","percentage_discount":0.25},"duration_in_months":1,"max_redemptions":1
+      }}
+    },
+    {
+      "offset_seconds": 2,
+      "request": {"method":"GET","account":"synthetic","target":"/coupons/{{coupon}}","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{
+        "id":"{{coupon}}","archived_at":"2026-03-01T00:00:02Z","times_redeemed":0,"redemption_code":"ONCE",
+        "discount":{"discount_type":"percentage","percentage_discount":0.25},"duration_in_months":1,"max_redemptions":1
+      }}
+    },
+    {
+      "offset_seconds": 2,
+      "request": {"method":"GET","account":"synthetic","target":"/coupons","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[],"pagination_metadata":{"has_more":false,"next_cursor":null}}}
+    }
+  ]
+}

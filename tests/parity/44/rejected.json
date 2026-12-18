@@ -1,0 +1,37 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {
+        "account": "synthetic", "method": "POST", "target": "/subscriptions", "headers": {},
+        "body": {"customer_id": "customer", "external_customer_id": "payer", "external_plan_id": "A"}
+      },
+      "reply": {
+        "status": 400, "headers": {},
+        "body": {
+          "status": 400,
+          "type": "https://docs.withorb.com/reference/error-responses#400-request-validation-errors",
+          "title": "Invalid request",
+          "detail": "Invalid request",
+          "validation_errors": ["Invalid or missing customer_id"]
+        }
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "request": {"account": "synthetic", "method": "GET", "target": "/subscriptions", "headers": {}},
+      "reply": {"status": 200, "headers": {}, "body": {"data": [], "pagination_metadata": {"has_more": false, "next_cursor": null}}}
+    },
+    {
+      "offset_seconds": 0,
+      "request": {"account": "synthetic", "method": "GET", "target": "/invoices", "headers": {}},
+      "reply": {"status": 200, "headers": {}, "body": {"data": [], "pagination_metadata": {"has_more": false, "next_cursor": null}}}
+    }
+  ]
+}

@@ -5,9 +5,13 @@ mod common;
 #[allow(dead_code)]
 #[path = "common/control.rs"]
 mod control;
+#[path = "alerts/parity_50.rs"]
+mod parity_50;
 #[allow(dead_code)]
 #[path = "ledger/server.rs"]
 mod server;
+#[path = "vcr/strict.rs"]
+mod strict;
 #[path = "alerts/usage.rs"]
 mod usage;
 #[path = "alerts/versions.rs"]
@@ -74,6 +78,11 @@ fn ingest(s: &Server, events: Value) {
     let r = s.call("POST", "/ingest", json!({"events":events}), &[], 200);
     assert_eq!(r.body["validation_failed"], json!([]));
 }
+fn invalid_alert() -> Value {
+    json!({"status":400,"title":"Invalid request","detail":"Invalid request",
+        "type":"https://docs.withorb.com/reference/error-responses#400-request-validation-errors",
+        "validation_errors":["Invalid or missing alert configuration"]})
+}
 fn config(a: &Value) -> String {
     format!("/alerts/{}", id(a))
 }
@@ -102,10 +111,17 @@ fn usage_before_and_after_inheritance_disable_instance_restart_and_grace() {
         json!({"type":"usage_exceeded","metric_id":m,"thresholds":[{"value":20},{"value":10}]});
     let alert = s.post(&path, rule.clone());
     assert_eq!(alert["plan"]["plan_version"], "1");
-    s.call("POST", &path, rule, &[], 400);
+    assert_eq!(list(&s, &a), json!([alert]));
+    assert_eq!(s.call("POST", &path, rule, &[], 400).body, invalid_alert());
+    assert_eq!(list(&s, &a), json!([alert]));
     let b = subscribe(&s, &plan, "b");
     let url = config(&alert);
-    s.call("DELETE", &url, Value::Null, &[], 400);
+    assert_eq!(list(&s, &b), json!([alert]));
+    assert_eq!(
+        s.call("DELETE", &url, Value::Null, &[], 400).body,
+        invalid_alert()
+    );
+    assert_eq!(s.get(&url), alert);
     let toggle = |action: &str| format!("{url}/{action}?subscription_id={}", id(&a));
     s.call("POST", &toggle("disable"), Value::Null, &[], 200);
     assert_eq!(list(&s, &a)[0]["enabled"], false);
@@ -129,7 +145,14 @@ fn usage_before_and_after_inheritance_disable_instance_restart_and_grace() {
     let s = Server::open(Some(&db));
     tick(&s);
     assert_eq!(messages(&s, kind).len(), 1);
-    s.call("POST", &toggle("enable"), Value::Null, &[], 200);
+    assert_eq!(
+        s.call("POST", &toggle("enable"), Value::Null, &[], 200)
+            .body,
+        alert
+    );
+    assert_eq!(list(&s, &a), json!([alert]));
+    assert_eq!(list(&s, &b), json!([alert]));
+    assert_eq!(s.get(&url), alert);
     assert_eq!(messages(&s, kind).len(), 2);
     s.call(
         "PUT",
@@ -138,6 +161,11 @@ fn usage_before_and_after_inheritance_disable_instance_restart_and_grace() {
         &[],
         200,
     );
+    assert_eq!(
+        s.get(&url)["thresholds"],
+        json!([{"value":20},{"value":30}])
+    );
+    assert_eq!(messages(&s, kind).len(), 2);
     s.control(json!({"op":"advance","to":END}));
     ingest(
         &s,
@@ -152,12 +180,16 @@ fn usage_before_and_after_inheritance_disable_instance_restart_and_grace() {
     assert!(
         ms.iter()
             .any(|e| e["properties"]["quantity_threshold"] == 30
+                && e["properties"]["evaluated_quantity"] == 30
+                && e["properties"]["timeframe_start"] == START
                 && e["properties"]["timeframe_end"] == END)
     );
     assert!(
         ms.iter()
             .any(|e| e["properties"]["quantity_threshold"] == 20
-                && e["properties"]["timeframe_start"] == END)
+                && e["properties"]["evaluated_quantity"] == 20
+                && e["properties"]["timeframe_start"] == END
+                && e["properties"]["timeframe_end"] == "2026-05-01T00:00:00Z")
     );
 }
 
@@ -221,8 +253,16 @@ fn strict_balance_and_real_gated_topup() {
     );
     s.entry(&c, json!({"entry_type":"decrement","amount":9}));
     tick(&s);
+    assert_eq!(s.balance(&c)["balance"], 0);
+    assert_eq!(
+        s.get(&config(&alert))["balance_alert_status"],
+        json!([{"threshold_value":10,"in_alert":true}])
+    );
+    assert_eq!(messages(&s, "customer.credit_balance_depleted").len(), 1);
+    assert!(messages(&s, "customer.credit_balance_recovered").is_empty());
     s.entry(&c, json!({"entry_type":"increment","amount":11}));
     tick(&s);
+    assert_eq!(s.balance(&c)["balance"], 11);
     assert_eq!(messages(&s, "customer.credit_balance_depleted").len(), 1);
     assert_eq!(messages(&s, "customer.credit_balance_recovered").len(), 1);
     assert_eq!(
@@ -288,28 +328,43 @@ fn credited_spend_and_two_partials_have_independent_bases() {
     let path = local(&paid);
     let cost = json!({"type":"cost_exceeded","thresholds":[{"value":25}]});
     s.post(&path, cost.clone());
-    let spend = json!({"type":"spend_exceeded","currency":"USD","thresholds":[{"value":25}],
-        "price_filters":[{"field":"price_type","operator":"includes","values":["usage"]}]});
-    s.post(&path, spend.clone());
-    s.call("POST", &path, spend, &[], 400);
+    let spend = json!({"type":"spend_exceeded","currency":"USD","thresholds":[{"value":25}]});
+    let spend_rule = s.post(&path, spend.clone());
+    let before = list(&s, &paid);
+    assert_eq!(before.as_array().unwrap().len(), 2);
+    assert_eq!(s.call("POST", &path, spend, &[], 400).body, invalid_alert());
+    assert_eq!(list(&s, &paid), before);
     s.entry(
         "/customers/external_customer_id/covered",
         json!({"entry_type":"increment","currency":"USD","amount":30}),
     );
     ingest(&s, json!([event("covered", "k", 30, START)]));
     tick(&s);
-    assert_eq!(
-        messages(&s, "subscription.spend_exceeded")[0]["properties"]["evaluated_amount"],
-        "30"
-    );
+    let gross = messages(&s, "subscription.spend_exceeded");
+    assert_eq!(gross.len(), 1);
+    assert_eq!(gross[0]["subscription"]["id"], id(&paid));
+    let p = &gross[0]["properties"];
+    assert_eq!(p["alert_configuration"]["id"], id(&spend_rule));
+    assert_eq!(p["amount_threshold"], "25");
+    assert_eq!(p["evaluated_amount"], "30");
+    let upcoming = |sub: &Value| s.get(&format!("/invoices/upcoming?subscription_id={}", id(sub)));
+    assert_eq!(upcoming(&paid)["total"], "0.00");
     assert!(messages(&s, "subscription.cost_exceeded").is_empty());
     assert!(messages(&s, "subscription.invoicing_threshold_exceeded").is_empty());
+    assert_eq!(s.get("/invoices")["data"], json!([]));
+    let blocks = s.get(
+        "/customers/external_customer_id/covered/credits?currency=USD&include_all_blocks=true",
+    );
+    assert_eq!(blocks["data"].as_array().unwrap().len(), 1);
+    assert_eq!(blocks["data"][0]["credit_block_source"], "manual");
+    assert_eq!(blocks["data"][0]["maximum_initial_balance"], 30);
+    assert_eq!(blocks["data"][0]["balance"], 0);
     s.customer("arrears");
     let sub = s.post(
         "/subscriptions",
         json!({"external_customer_id":"arrears","plan_id":id(&plan),"invoicing_threshold":"10"}),
     );
-    s.post(&local(&sub), cost);
+    let cost_rule = s.post(&local(&sub), cost);
     for (key, n) in [("a", 10), ("b", 10), ("c", 5)] {
         ingest(&s, json!([event("arrears", key, n, START)]));
         tick(&s);
@@ -331,7 +386,19 @@ fn credited_spend_and_two_partials_have_independent_bases() {
     }
     let m = messages(&s, "subscription.cost_exceeded");
     assert_eq!(m.len(), 1);
+    assert_eq!(m[0]["subscription"]["id"], id(&sub));
+    assert_eq!(
+        m[0]["properties"]["alert_configuration"]["id"],
+        id(&cost_rule)
+    );
+    assert_eq!(m[0]["properties"]["amount_threshold"], "25");
     assert_eq!(m[0]["properties"]["evaluated_amount"], "25");
+    let draft = upcoming(&sub);
+    assert_eq!(draft["currency"], "USD");
+    assert_eq!(draft["total"], "5.00");
+    assert_eq!(draft["line_items"][0]["partially_invoiced_amount"], "20.00");
+    assert_eq!(messages(&s, "subscription.spend_exceeded"), gross);
+    assert_eq!(s.get("/invoices")["data"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -386,11 +453,18 @@ fn grouped_overrides_clear_and_cardinality_isolation() {
         ingest(&s, json!(chunk));
     }
     assert!(messages(&s, "subscription.alert_disabled").is_empty());
+    assert_eq!(list(&s, &sub), json!([inherited]));
     ingest(&s, json!([event("tenant", "limit", 2, START)]));
     tick(&s);
     let disabled = messages(&s, "subscription.alert_disabled");
     assert_eq!(disabled.len(), 1);
     assert_eq!(disabled[0]["properties"]["cardinality"], 1001);
+    assert_eq!(disabled[0]["properties"]["cardinality_limit"], 1000);
+    assert_eq!(
+        disabled[0]["properties"]["alert_configuration"]["id"],
+        id(&inherited)
+    );
+    assert_eq!(disabled[0]["subscription"]["id"], id(&sub));
     assert_eq!(
         disabled[0]["properties"]["reason"],
         "system_cardinality_limit"
@@ -398,6 +472,15 @@ fn grouped_overrides_clear_and_cardinality_isolation() {
     assert_eq!(list(&s, &sub)[0]["enabled"], false);
     assert_eq!(list(&s, &second)[0]["enabled"], true);
     assert_eq!(s.get(&config(&inherited))["enabled"], true);
+    ingest(&s, json!([event("second", "still-active", 1, START)]));
+    let batches = messages(&s, "subscription.grouped_cost_exceeded");
+    let last = batches.last().unwrap();
+    assert_eq!(last["subscription"]["id"], id(&second));
+    assert_eq!(
+        last["properties"]["groups"][0]["group_values"],
+        json!(["still-active"])
+    );
+    assert_eq!(messages(&s, "subscription.alert_disabled"), disabled);
 }
 
 #[path = "webhooks/receiver.rs"]
@@ -467,22 +550,55 @@ fn signed_live_events_replay_and_retry_do_not_repeat_purchases() {
     recorder.empty();
     post(path, json!({"entry_type":"decrement","amount":1}), &[], 201);
     drain();
-    let top = next();
+    let failed = recorder.next();
+    let top = failed.checked(secret);
     assert_eq!(top["properties"]["block"]["credit_block_source"], "top_up");
     assert_eq!(top["properties"]["block"]["status"], "pending_payment");
     recorder.empty();
+    let balance_path = "/customers/external_customer_id/a/credits/balance";
+    let pending = c.twin.get(balance_path);
+    assert_eq!(pending.status, 200);
+    assert_eq!(pending.body["balance"], 10);
+    assert_eq!(pending.body["pending_payment_balance"], 25);
+    let before_retry = c.twin.get("/invoices");
+    assert_eq!(before_retry.status, 200);
+    assert_eq!(before_retry.body["data"].as_array().unwrap().len(), 1);
     post(path, json!({"entry_type":"decrement","amount":1}), &[], 201);
     drain();
     assert_eq!(next()["properties"]["balance_threshold"], "10");
     c.ok(json!({"op":"advance","to":"2026-03-01T00:00:05Z"}));
-    assert_eq!(next(), top);
+    let retry = recorder.next();
+    assert_eq!(retry.checked(secret), top);
+    assert_eq!(retry.raw, failed.raw);
+    assert_ne!(retry.timestamp, failed.timestamp);
     recorder.empty();
-    let balance = c
-        .twin
-        .get("/customers/external_customer_id/a/credits/balance")
-        .body;
+    let balance = c.twin.get(balance_path).body;
     assert_eq!(balance["balance"], 9);
     assert_eq!(balance["pending_payment_balance"], 25);
+    let invoices = c.twin.get("/invoices").body;
+    assert_eq!(invoices["data"].as_array().unwrap().len(), 1);
+    let purchase = &invoices["data"][0];
+    assert_eq!(id(purchase), id(&before_retry.body["data"][0]));
+    assert_eq!(purchase["currency"], "USD");
+    assert_eq!(purchase["total"], "5.00");
+    let paid = post(
+        &format!("/invoices/{}/mark_paid", id(purchase)),
+        json!({"payment_received_date":"2026-03-01"}),
+        &[],
+        200,
+    );
+    assert_eq!(paid["status"], "paid");
+    assert_eq!(id(&paid), id(purchase));
+    let funded = c.twin.get(balance_path).body;
+    assert_eq!(funded["balance"], 34);
+    assert_eq!(funded["pending_payment_balance"], 0);
+    assert_eq!(
+        c.twin.get("/invoices").body["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     let item = post("/items", json!({"name":"API"}), &[], 201);
     let metric = post(
         "/metrics",
@@ -519,8 +635,20 @@ fn signed_live_events_replay_and_retry_do_not_repeat_purchases() {
         props("subscription.usage_exceeded")["quantity_threshold"],
         20
     );
+    let usage = props("subscription.usage_exceeded");
+    assert_eq!(usage["evaluated_quantity"], 21);
+    assert_eq!(
+        usage["alert_configuration"]["thresholds"],
+        json!([{"value":"10"},{"value":"20"}])
+    );
     let crossing = props("subscription.invoicing_threshold_exceeded");
     assert_eq!(crossing["evaluated_amount"], "21");
+    let bill = c.twin.get(&format!(
+        "/invoices/{}",
+        crossing["invoice_id"].as_str().unwrap()
+    ));
+    assert_eq!(bill.status, 200);
+    assert_eq!(bill.body["total"], "21.00");
     for kind in ["invoice.issued", "invoice.issued_summary"] {
         let e = events.iter().find(|e| e["type"] == kind).unwrap();
         assert_eq!(e["invoice"]["id"], crossing["invoice_id"]);
@@ -573,16 +701,34 @@ fn plan_versions_and_scheduled_cut_keep_cost_and_remove_obsolete_metric() {
         &[],
         200,
     );
-    assert_eq!(messages(&s, "subscription.plan_change_scheduled").len(), 1);
+    let scheduled = messages(&s, "subscription.plan_change_scheduled");
+    assert_eq!(scheduled.len(), 1);
+    assert_eq!(
+        scheduled[0]["properties"],
+        json!({"previous_plan_id":id(&a),"new_plan_id":id(&b),"change_date":cut})
+    );
+    let current = format!("/subscriptions/{}", id(&sub));
+    assert_eq!(s.get(&current)["plan"]["id"], id(&a));
+    assert_eq!(list(&s, &sub).as_array().unwrap().len(), 2);
     assert!(messages(&s, "subscription.plan_changed").is_empty());
     s.control(json!({"op":"advance","to":cut}));
-    assert_eq!(messages(&s, "subscription.plan_changed").len(), 1);
+    tick(&s);
+    assert_eq!(
+        messages(&s, "subscription.plan_change_scheduled"),
+        scheduled
+    );
+    let changed = messages(&s, "subscription.plan_changed");
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0]["created_at"], cut);
+    assert_eq!(changed[0]["properties"]["previous_plan_id"], id(&a));
+    assert_eq!(s.get(&current)["plan"]["id"], id(&b));
     assert_eq!(list(&s, &sub), json!([cost]));
     assert_eq!(s.get(&config(&usage))["enabled"], true);
     ingest(&s, json!([event("a", "after", 6, cut)]));
     let fired = messages(&s, "subscription.cost_exceeded");
     assert_eq!(fired.len(), 1);
     assert_eq!(fired[0]["properties"]["timeframe_start"], cut);
+    assert_eq!(messages(&s, "subscription.plan_changed"), changed);
     assert!(messages(&s, "subscription.usage_exceeded").is_empty());
 }
 

@@ -1,0 +1,63 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"POST","target":"/customers","headers":{},"body":{"name":"Synthetic","email":"a@example.invalid","currency":"USD","external_customer_id":"shared"}},
+      "reply": {"status":201,"headers":{},"body":{"accounting_sync_configuration":null,"additional_emails":[],"auto_collection":false,"auto_issuance":null,"automatic_tax_enabled":false,"balance":"0.00","billing_address":null,"billing_entity_id":null,"created_at":"2026-03-01T00:00:00Z","currency":"USD","default_payment_method":null,"email":"a@example.invalid","email_delivery":false,"exempt_from_automated_tax":null,"external_customer_id":"shared","hierarchy":{"children":[],"parent":null},"id":"{{customer}}","metadata":{},"name":"Synthetic","payment_configuration":null,"payment_provider":null,"payment_provider_id":null,"portal_url":"https://portal.invalid/1e5a6c4c89b46614331e2f86b66efb538cccd6f81ea54f1068f9a1473eff5e08","reporting_configuration":null,"shipping_address":null,"tax_id":null,"tax_ids":[],"timezone":"UTC"}},
+      "bind": {"/body/id":"{{customer}}"}
+    },
+    {
+      "offset_seconds": 1,
+      "request": {"account":"synthetic","method":"POST","target":"/items","headers":{},"body":{"name":"Calls"}},
+      "reply": {"status":201,"headers":{},"body":{"name":"Calls","id":"{{item}}","created_at":"2026-03-01T00:00:01Z","metadata":{},"external_connections":[],"archived_at":null}},
+      "bind": {"/body/id":"{{item}}"}
+    },
+    {
+      "offset_seconds": 2,
+      "request": {"account":"synthetic","method":"POST","target":"/metrics","headers":{},"body":{"name":"Calls","description":null,"sql":"SELECT SUM(units) FROM events WHERE event_name = 'call'","item_id":"{{item}}"}},
+      "reply": {"status":201,"headers":{},"body":{"name":"Calls","description":null,"sql":"SELECT SUM(units) FROM events WHERE event_name = 'call'","status":"active","id":"{{metric}}","item":{"name":"Calls","id":"{{item}}","created_at":"2026-03-01T00:00:01Z","metadata":{},"external_connections":[],"archived_at":null},"metadata":{},"parameter_definitions":null}},
+      "bind": {"/body/id":"{{metric}}"}
+    },
+    {
+      "offset_seconds": 3,
+      "request": {"account":"synthetic","method":"POST","target":"/prices/evaluate","headers":{},"body":{"customer_id":"{{customer}}","timeframe_start":"2026-03-01T00:00:00Z","timeframe_end":"2026-03-02T00:00:00Z","price_evaluations":[{"price":{"name":"Calls","item_id":"{{item}}","billable_metric_id":"{{metric}}","currency":"USD","cadence":"monthly","model_type":"tiered","tiered_config":{"tiers":[{"first_unit":0,"last_unit":10,"unit_amount":"0.50"},{"first_unit":10,"last_unit":null,"unit_amount":"0.10"}]}}},{"price":{"name":"Calls","item_id":"{{item}}","billable_metric_id":"{{metric}}","currency":"USD","cadence":"monthly","model_type":"tiered","tiered_config":{"tiers":[{"first_unit":0,"last_unit":10,"unit_amount":"0.50"},{"first_unit":10,"last_unit":null,"unit_amount":"0.10"}]}},"grouping_keys":["cluster"]}]}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"currency":"USD","price_id":null,"external_price_id":null,"inline_price_index":0,"price_groups":[{"grouping_values":[],"quantity":0,"amount":"0.00"}]},{"currency":"USD","price_id":null,"external_price_id":null,"inline_price_index":1,"price_groups":[]}]}}
+    },
+    {
+      "offset_seconds": 4,
+      "request": {"account":"synthetic","method":"POST","target":"/prices/evaluate_preview_events","headers":{"idempotency-key":"quote"},"body":{"customer_id":"{{customer}}","timeframe_start":"2026-03-01T00:00:00Z","timeframe_end":"2026-03-02T00:00:00Z","price_evaluations":[{"price":{"name":"Calls","item_id":"{{item}}","billable_metric_id":"{{metric}}","currency":"USD","cadence":"monthly","model_type":"tiered","tiered_config":{"tiers":[{"first_unit":0,"last_unit":10,"unit_amount":"0.50"},{"first_unit":10,"last_unit":null,"unit_amount":"0.10"}]}}},{"price":{"name":"Calls","item_id":"{{item}}","billable_metric_id":"{{metric}}","currency":"USD","cadence":"monthly","model_type":"tiered","tiered_config":{"tiers":[{"first_unit":0,"last_unit":10,"unit_amount":"0.50"},{"first_unit":10,"last_unit":null,"unit_amount":"0.10"}]}},"grouping_keys":["cluster"]}],"events":[{"event_name":"call","timestamp":"2026-03-01T00:00:00Z","properties":{"cluster":"west","units":6}},{"event_name":"call","timestamp":"2026-03-01T00:00:00Z","properties":{"cluster":"east","units":5}}]}},
+      "reply": {"status":200,"headers":{"idempotency-key":"quote"},"body":{"data":[{"currency":"USD","price_id":null,"external_price_id":null,"inline_price_index":0,"price_groups":[{"grouping_values":[],"quantity":11,"amount":"5.10"}]},{"currency":"USD","price_id":null,"external_price_id":null,"inline_price_index":1,"price_groups":[{"grouping_values":["east"],"quantity":5,"amount":"2.50"},{"grouping_values":["west"],"quantity":6,"amount":"3.00"}]}]}}
+    },
+    {
+      "offset_seconds": 5,
+      "request": {"account":"synthetic","method":"POST","target":"/prices/evaluate_preview_events","headers":{"idempotency-key":"quote"},"body":{"customer_id":"{{customer}}","timeframe_start":"2026-03-01T00:00:00Z","timeframe_end":"2026-03-02T00:00:00Z","price_evaluations":[{"price":{"name":"Calls","item_id":"{{item}}","billable_metric_id":"{{metric}}","currency":"USD","cadence":"monthly","model_type":"tiered","tiered_config":{"tiers":[{"first_unit":0,"last_unit":10,"unit_amount":"0.50"},{"first_unit":10,"last_unit":null,"unit_amount":"0.10"}]}}},{"price":{"name":"Calls","item_id":"{{item}}","billable_metric_id":"{{metric}}","currency":"USD","cadence":"monthly","model_type":"tiered","tiered_config":{"tiers":[{"first_unit":0,"last_unit":10,"unit_amount":"0.50"},{"first_unit":10,"last_unit":null,"unit_amount":"0.10"}]}},"grouping_keys":["cluster"]}],"events":[{"event_name":"call","timestamp":"2026-03-01T00:00:00Z","properties":{"cluster":"west","units":6}}]}},
+      "reply": {"status":409,"headers":{"idempotency-key":"quote"},"body":{"status":409,"type":"https://docs.withorb.com/reference/error-responses#409-resource-conflict","title":"Request key already in use","detail":"Request key already in use"}}
+    },
+    {
+      "offset_seconds": 6,
+      "request": {"account":"synthetic","method":"POST","target":"/prices/evaluate_preview_events","headers":{"idempotency-key":"quote"},"body":{"customer_id":"{{customer}}","timeframe_start":"2026-03-01T00:00:00Z","timeframe_end":"2026-03-02T00:00:00Z","price_evaluations":[{"price":{"name":"Calls","item_id":"{{item}}","billable_metric_id":"{{metric}}","currency":"USD","cadence":"monthly","model_type":"tiered","tiered_config":{"tiers":[{"first_unit":0,"last_unit":10,"unit_amount":"0.50"},{"first_unit":10,"last_unit":null,"unit_amount":"0.10"}]}}},{"price":{"name":"Calls","item_id":"{{item}}","billable_metric_id":"{{metric}}","currency":"USD","cadence":"monthly","model_type":"tiered","tiered_config":{"tiers":[{"first_unit":0,"last_unit":10,"unit_amount":"0.50"},{"first_unit":10,"last_unit":null,"unit_amount":"0.10"}]}},"grouping_keys":["cluster"]}],"events":[{"event_name":"call","timestamp":"2026-03-01T00:00:00Z","properties":{"cluster":"west","units":6}},{"event_name":"call","timestamp":"2026-03-01T00:00:00Z","properties":{"cluster":"east","units":5}}]}},
+      "reply": {"status":200,"headers":{"idempotency-key":"quote","idempotent-replayed":"true"},"body":{"data":[{"currency":"USD","price_id":null,"external_price_id":null,"inline_price_index":0,"price_groups":[{"grouping_values":[],"quantity":11,"amount":"5.10"}]},{"currency":"USD","price_id":null,"external_price_id":null,"inline_price_index":1,"price_groups":[{"grouping_values":["east"],"quantity":5,"amount":"2.50"},{"grouping_values":["west"],"quantity":6,"amount":"3.00"}]}]}}
+    },
+    {
+      "offset_seconds": 7,
+      "request": {"account":"synthetic","method":"POST","target":"/prices/evaluate","headers":{},"body":{"customer_id":"{{customer}}","timeframe_start":"2026-03-01T00:00:00Z","timeframe_end":"2026-03-02T00:00:00Z","price_evaluations":[{"price":{"name":"Calls","item_id":"{{item}}","billable_metric_id":"{{metric}}","currency":"USD","cadence":"monthly","model_type":"tiered","tiered_config":{"tiers":[{"first_unit":0,"last_unit":10,"unit_amount":"0.50"},{"first_unit":10,"last_unit":null,"unit_amount":"0.10"}]}}},{"price":{"name":"Calls","item_id":"{{item}}","billable_metric_id":"{{metric}}","currency":"USD","cadence":"monthly","model_type":"tiered","tiered_config":{"tiers":[{"first_unit":0,"last_unit":10,"unit_amount":"0.50"},{"first_unit":10,"last_unit":null,"unit_amount":"0.10"}]}},"grouping_keys":["cluster"]}]}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"currency":"USD","price_id":null,"external_price_id":null,"inline_price_index":0,"price_groups":[{"grouping_values":[],"quantity":0,"amount":"0.00"}]},{"currency":"USD","price_id":null,"external_price_id":null,"inline_price_index":1,"price_groups":[]}]}}
+    },
+    {
+      "offset_seconds": 8,
+      "request": {"account":"synthetic","method":"POST","target":"/prices/missing/evaluate","headers":{},"body":{"customer_id":"{{customer}}","timeframe_start":"2026-03-01T00:00:00Z","timeframe_end":"2026-03-02T00:00:00Z"}},
+      "reply": {"status":404,"headers":{},"body":{"status":404,"type":"https://docs.withorb.com/reference/error-responses#404-resource-not-found","title":"Price or customer not found","detail":"Price or customer not found"}}
+    },
+    {
+      "offset_seconds": 9,
+      "request": {"account":"synthetic","method":"POST","target":"/prices/evaluate","headers":{},"body":{"customer_id":"{{customer}}","timeframe_start":"2026-03-01T00:00:00Z","timeframe_end":"2026-03-02T00:00:00Z","price_evaluations":[{"price":{"name":"Calls","item_id":"{{item}}","billable_metric_id":"{{metric}}","currency":"USD","cadence":"monthly","model_type":"tiered","tiered_config":{"tiers":[{"first_unit":0,"last_unit":10,"unit_amount":"0.50"},{"first_unit":10,"last_unit":null,"unit_amount":"0.10"}]}}},{"price":{"name":"Calls","item_id":"{{item}}","billable_metric_id":"{{metric}}","currency":"USD","cadence":"monthly","model_type":"tiered","tiered_config":{"tiers":[{"first_unit":0,"last_unit":10,"unit_amount":"0.50"},{"first_unit":10,"last_unit":null,"unit_amount":"0.10"}]}},"grouping_keys":["cluster"]}]}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"currency":"USD","price_id":null,"external_price_id":null,"inline_price_index":0,"price_groups":[{"grouping_values":[],"quantity":0,"amount":"0.00"}]},{"currency":"USD","price_id":null,"external_price_id":null,"inline_price_index":1,"price_groups":[]}]}}
+    }
+  ]
+}

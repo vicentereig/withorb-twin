@@ -268,3 +268,74 @@ fn trial_gross_thresholds_rearm_on_the_first_paid_day() {
         "10"
     );
 }
+
+// Twin-only probe. Separate evaluations at the same clock instant are distinct,
+// while a correction never re-arms a reached level in the same invoice window.
+#[test]
+fn same_instant_writes_and_recrossing_after_correction() {
+    let s = Server::open(None);
+    let (plan, metric) = catalog(&s, None);
+    let sub = subscribe(&s, &plan, "a");
+    let rule = s.post(
+        &local(&sub),
+        json!({"type":"usage_exceeded","metric_id":metric,
+        "thresholds":[{"value":10},{"value":20}]}),
+    );
+    let kind = "subscription.usage_exceeded";
+    for (i, key) in ["one", "two"].into_iter().enumerate() {
+        ingest(&s, json!([event("a", key, 10, START)]));
+        let reached = messages(&s, kind);
+        assert_eq!(quantity(&s, &sub), 10 * (i + 1));
+        assert_eq!(reached.len(), i + 1);
+        assert_eq!(reached[i]["properties"]["quantity_threshold"], 10 * (i + 1));
+    }
+    for n in [1, 10] {
+        let mut amendment = event("a", "two", n, START);
+        amendment.as_object_mut().unwrap().remove("idempotency_key");
+        let reply = s.call("PUT", "/events/two", amendment, &[], 200);
+        assert_eq!(reply.body, json!({"amended":"two"}));
+        tick(&s);
+        assert_eq!(quantity(&s, &sub), 10 + n);
+        assert_eq!(messages(&s, kind).len(), 2);
+    }
+    assert_eq!(s.get(&config(&rule)), rule);
+}
+
+#[test]
+fn deleted_subscription_rule_stays_silent_across_a_billing_boundary() {
+    let s = Server::open(None);
+    let (plan, metric) = catalog(&s, None);
+    let sub = subscribe(&s, &plan, "a");
+    let rule = s.post(
+        &local(&sub),
+        json!({"type":"usage_exceeded","metric_id":metric,
+        "thresholds":[{"value":10},{"value":20}]}),
+    );
+    let path = config(&rule);
+    assert_eq!(list(&s, &sub), json!([rule]));
+    ingest(&s, json!([event("a", "first", 10, START)]));
+    let kind = "subscription.usage_exceeded";
+    let before = messages(&s, kind);
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        before[0]["properties"]["alert_configuration"]["id"],
+        id(&rule)
+    );
+    s.delete(&path);
+    assert_eq!(list(&s, &sub), json!([]));
+    let missing = s.call("GET", &path, Value::Null, &[], 404);
+    assert_eq!(
+        missing.body,
+        json!({"status":404,"title":"Alert resource not found",
+        "detail":"Alert resource not found",
+        "type":"https://docs.withorb.com/reference/error-responses#404-resource-not-found"})
+    );
+    ingest(&s, json!([event("a", "next", 10, START)]));
+    assert_eq!(quantity(&s, &sub), 20);
+    s.control(json!({"op":"advance","to":END}));
+    ingest(&s, json!([event("a", "later", 21, END)]));
+    tick(&s);
+    assert_eq!(quantity(&s, &sub), 21);
+    assert_eq!(list(&s, &sub), json!([]));
+    assert_eq!(messages(&s, kind), before);
+}

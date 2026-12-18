@@ -4,6 +4,8 @@ mod common;
 #[allow(dead_code)]
 #[path = "common/control.rs"]
 mod control;
+#[path = "vcr/strict.rs"]
+mod strict;
 use common::{Options, Twin};
 use control::Client;
 use orb_twin::{licenses, rating::Amount, runtime::State, subscriptions};
@@ -56,6 +58,7 @@ fn advance(c: &Client, to: &str) {
 }
 
 struct Setup {
+    customer: String,
     kind: String,
     sub: String,
     plan: Value,
@@ -68,7 +71,7 @@ impl Setup {
             json!({"name":"Editor","grouping_key":"editor"}),
         ))
         .to_owned();
-        post(
+        let customer = post(
             t,
             "/customers",
             json!({"name":"Synthetic","email":"a@example.invalid","timezone":"America/Los_Angeles","external_customer_id":"a"}),
@@ -93,9 +96,10 @@ impl Setup {
         let s = post(
             t,
             "/subscriptions",
-            json!({"external_customer_id":"a","plan_id":id(&plan),"start_date":"2026-03-01T08:00:00Z"}),
+            json!({"customer_id":id(&customer),"plan_id":id(&plan),"start_date":"2026-03-01T08:00:00Z"}),
         );
         Self {
+            customer: id(&customer).into(),
             kind,
             sub: id(&s).into(),
             plan,
@@ -136,6 +140,39 @@ fn usage(t: &Twin, r: &Value) -> Value {
     get(t, &format!("/licenses/{}/usage", id(r)))["data"][0].clone()
 }
 
+// Exact validation envelopes are local policy.
+fn assert_invalid(reply: Value, field: &str) {
+    assert_eq!(
+        reply,
+        json!({"status":400,"title":"Invalid request","detail":"Invalid request",
+            "type":"https://docs.withorb.com/reference/error-responses#400-request-validation-errors",
+            "validation_errors":[format!("Invalid or missing {field}")]})
+    );
+}
+
+// LICENSES-01. The duplicate-key policy and exact errors are synthetic.
+#[test]
+fn type_creation_replay_and_rejected_duplicate_preserve_the_account() {
+    let tape = serde_json::from_str(include_str!("parity/46/types.json")).unwrap();
+    let create = |name: &str, key: &str, headers: Value| {
+        json!({"account":"synthetic","method":"POST","target":"/license_types","headers":headers,
+            "body":{"name":name,"grouping_key":key}})
+    };
+    let read =
+        |target: &str| json!({"account":"synthetic","method":"GET","target":target,"headers":{}});
+    let editor = create("Editor", "editor", json!({"idempotency-key":"editor-once"}));
+    let requests = [
+        (0, editor.clone()),
+        (1, editor),
+        (1, read("/license_types/{{editor}}")),
+        (2, create("Viewer", "viewer", json!({}))),
+        (3, create("Other", "editor", json!({}))),
+        (3, read("/license_types/missing")),
+        (3, read("/license_types")),
+    ];
+    strict::replay("LICENSES-01", &tape, &requests).unwrap();
+}
+
 #[test]
 fn types_oldest_first_replay_and_cursor_scope() {
     let c = client(None);
@@ -158,9 +195,15 @@ fn types_oldest_first_replay_and_cursor_scope() {
     let a = get(t, "/license_types?limit=1");
     assert_eq!(a["data"][0], types[0]);
     let cursor = a["pagination_metadata"]["next_cursor"].as_str().unwrap();
-    let b = get(t, &format!("/license_types?cursor={cursor}"));
-    assert_eq!(b["data"], json!(types[1..]));
-    assert_eq!(b["pagination_metadata"]["has_more"], false);
+    let b = get(t, &format!("/license_types?limit=1&cursor={cursor}"));
+    assert_eq!(b["data"], json!([types[1]]));
+    let cursor = b["pagination_metadata"]["next_cursor"].as_str().unwrap();
+    let last = get(t, &format!("/license_types?limit=1&cursor={cursor}"));
+    assert_eq!(last["data"], json!([types[2]]));
+    assert_eq!(
+        last["pagination_metadata"],
+        json!({"has_more":false,"next_cursor":null})
+    );
     call(
         t,
         "POST",
@@ -190,16 +233,25 @@ fn bulk_collects_all_failures_without_mutation() {
         assert_eq!(errors[1]["index"], 2);
         assert_eq!(s.list(t), before);
     }
-    s.bulk(t, json!([s.op("b", true), s.op("b", false)]), 400);
-    s.bulk(
+    let duplicate = s.bulk(t, json!([s.op("b", true), s.op("b", false)]), 400);
+    assert_eq!(
+        duplicate["validation_errors"],
+        json!([
+            {"index":1,"field":"operations[1]","message":"duplicate license"}
+        ])
+    );
+    assert_eq!(s.list(t), before);
+    let oversized = s.bulk(
         t,
         json!(
             (0..101)
-                .map(|i| s.op(&i.to_string(), false))
+                .map(|i| s.op(&i.to_string(), i == 0))
                 .collect::<Vec<_>>()
         ),
         400,
     );
+    assert_invalid(oversized, "operations");
+    assert_eq!(s.list(t), before);
     let result = s.bulk(
         t,
         json!([s.op("a", true), s.op("b", true), s.op("unknown", false)]),
@@ -210,9 +262,12 @@ fn bulk_collects_all_failures_without_mutation() {
     assert_eq!(result["data"][1]["result"], "created");
     assert_eq!(result["data"][2]["result"], "unchanged");
     assert!(result["data"][2]["license"].is_null());
-    call(t, "POST", "/licenses", s.seat("too many"), 400);
-    call(t, "POST", "/licenses", s.seat("a"), 400);
-    assert_eq!(s.list(t).as_array().unwrap().len(), 2);
+    let full = s.list(t);
+    assert_eq!(full.as_array().unwrap().len(), 2);
+    for (name, field) in [("too many", "fixed_price_quantity"), ("a", "license")] {
+        assert_invalid(call(t, "POST", "/licenses", s.seat(name), 400), field);
+        assert_eq!(s.list(t), full);
+    }
 }
 
 #[test]
@@ -226,15 +281,12 @@ fn local_midnight_gap_external_resolution_and_restart() {
     assert_eq!(a["start_date"], "2026-03-08T08:00:00Z");
     let path = format!("/licenses/{}", id(&a));
     let external = format!("/licenses/external_licenses/a%2F1%2B/usage?{}", s.query());
-    assert_eq!(
-        get(
-            t,
-            &format!("/licenses/external_license_id/a%2F1%2B?{}", s.query())
-        ),
-        a
-    );
+    let by_name = format!("/licenses/external_license_id/a%2F1%2B?{}", s.query());
+    assert_eq!(get(t, &path), a);
+    assert_eq!(get(t, &by_name), a);
     let deactivated = call(t, "POST", &format!("{path}/deactivate"), json!({}), 200);
     assert_eq!(deactivated["end_date"], "2026-03-09T07:00:00Z");
+    assert_eq!(get(t, &path), deactivated);
     let mut later = s.seat("a/1+");
     later["start_date"] = json!("2026-03-10");
     let later = post(t, "/licenses", later);
@@ -242,11 +294,13 @@ fn local_midnight_gap_external_resolution_and_restart() {
     ingest(
         t,
         json!([
-            event("one", "a/1+", "2026-03-08T08:00:00Z", 14),
+            event("one", "a/1+", "2026-03-08T08:00:00Z", 32),
             event("before", "a/1+", "2026-03-08T07:59:59Z", 30)
         ]),
     );
-    assert_eq!(get(t, &external)["data"][0]["consumed_credits"], 7);
+    assert_eq!(get(t, &external)["data"][0]["consumed_credits"], 16);
+    advance(&c, "2026-03-09T06:59:59Z");
+    assert_eq!(get(t, &by_name), deactivated);
     advance(&c, "2026-03-09T07:00:00Z");
     ingest(t, json!([event("end", "a/1+", "2026-03-09T07:00:00Z", 24)]));
     drop(c);
@@ -254,16 +308,29 @@ fn local_midnight_gap_external_resolution_and_restart() {
     let t = &c.twin;
     assert_eq!(get(t, &path)["status"], "inactive");
     let dates = "start_date=2026-03-08&end_date=2026-03-09";
-    call(t, "GET", &format!("{external}&{dates}"), Value::Null, 404);
+    let missing = call(t, "GET", &format!("{external}&{dates}"), Value::Null, 404);
+    assert_eq!(
+        missing,
+        json!({"status":404, "title":"License resource not found",
+        "detail":"License resource not found",
+        "type":"https://docs.withorb.com/reference/error-responses#404-resource-not-found"})
+    );
     let day = &get(t, &format!("{path}/usage?{dates}"))["data"][0];
-    assert_eq!(day["consumed_credits"], 7);
+    assert_eq!(day["consumed_credits"], 16);
     assert_eq!(day["allocated_credits"], 10);
-    assert_eq!(day["remaining_credits"], 3);
+    assert_eq!(day["remaining_credits"], 0);
     assert_eq!(usage(t, &a)["shared_pool_credits"], 27);
+    let replacement = format!("/licenses/{}", id(&later));
+    advance(&c, "2026-03-10T06:59:59Z");
+    assert_eq!(get(t, &replacement), later);
+    assert_eq!(call(t, "GET", &external, Value::Null, 404), missing);
     advance(&c, "2026-03-10T07:00:00Z");
+    let active = get(t, &replacement);
+    assert_eq!(active["status"], "active");
+    assert_eq!(get(t, &by_name), active);
     assert_eq!(get(t, &external)["data"][0]["license_id"], later["id"]);
     assert_eq!(usage(t, &later)["consumed_credits"], 0);
-    assert_eq!(usage(t, &a)["consumed_credits"], 7);
+    assert_eq!(usage(t, &a)["consumed_credits"], 16);
 }
 fn amount(n: i64) -> Amount {
     Amount::from_integer(n.into())
@@ -325,25 +392,37 @@ fn scheduled_replacements_cancellations_and_simultaneous_swap() {
     let c = client(None);
     let t = &c.twin;
     let s = Setup::new(t, false);
+    let mut first = s.seat("a");
+    first["start_date"] = json!("2026-03-11");
+    first["end_date"] = json!("2026-03-12");
+    let first = post(t, "/licenses", first);
     let mut future = s.seat("a");
-    future["start_date"] = json!("2026-03-11");
-    let later = post(t, "/licenses", future);
+    future["start_date"] = json!("2026-03-12");
+    let later = post(t, "/licenses", future.clone());
     let mut cancel = s.op("a", false);
     cancel["date"] = json!("2026-03-11");
     let result = s.bulk(t, json!([cancel]), 200);
     assert_eq!(result["data"][0]["result"], "deactivated");
     assert!(result["data"][0]["license"].is_null());
+    for canceled in [first, later] {
+        call(
+            t,
+            "GET",
+            &format!("/licenses/{}", id(&canceled)),
+            Value::Null,
+            404,
+        );
+    }
+    assert_eq!(s.list(t), json!([]));
+    let replaced = post(t, "/licenses", future);
+    let a = s.bulk(t, json!([s.op("a", true), s.op("b", true)]), 200);
     call(
         t,
         "GET",
-        &format!("/licenses/{}", id(&later)),
+        &format!("/licenses/{}", id(&replaced)),
         Value::Null,
         404,
     );
-    let mut future = s.seat("a");
-    future["start_date"] = json!("2026-03-12");
-    post(t, "/licenses", future);
-    let a = s.bulk(t, json!([s.op("a", true), s.op("b", true)]), 200);
     assert_eq!(s.list(t).as_array().unwrap().len(), 2);
     let mut add = s.op("c", true);
     add["date"] = json!("2026-03-09");
@@ -359,6 +438,14 @@ fn scheduled_replacements_cancellations_and_simultaneous_swap() {
         swap["data"][1]["license"]["id"],
         a["data"][0]["license"]["id"]
     );
+    // Both changes are pending. Repeating them in reverse order preserves the schedule.
+    let pending = s.list(t);
+    let repeat = s.bulk(t, json!([remove, add]), 200);
+    for (i, j) in [(0, 1), (1, 0)] {
+        assert_eq!(repeat["data"][i]["result"], "unchanged");
+        assert_eq!(repeat["data"][i]["license"], swap["data"][j]["license"]);
+    }
+    assert_eq!(s.list(t), pending);
     let path = format!("/licenses?{}&status=active", s.query());
     assert_eq!(get(t, &path)["data"].as_array().unwrap().len(), 2);
     let first = get(t, &format!("{path}&limit=1"));
@@ -379,6 +466,57 @@ fn scheduled_replacements_cancellations_and_simultaneous_swap() {
 }
 
 #[test]
+fn rejected_swap_preserves_full_capacity_until_departure_first_retry() {
+    let c = client(None);
+    let t = &c.twin;
+    let s = Setup::new(t, false);
+    let a = post(t, "/licenses", s.seat("a"));
+    let b = post(t, "/licenses", s.seat("b"));
+    let sub = format!("/subscriptions/{}", s.sub);
+    let active = format!("/licenses?{}&status=active", s.query());
+    let before = (get(t, &sub), get(t, &active), s.list(t));
+
+    // A real departure must roll back if the new occupant requests an earlier start.
+    let leave = s.op("a", false);
+    let mut join = s.op("c", true);
+    let rejected = s.bulk(t, json!([leave, join]), 400);
+    assert_eq!(
+        rejected["validation_errors"],
+        json!([{"index":1,"field":"operations[1]","message":"insufficient provisioned seats"}])
+    );
+    assert_eq!((get(t, &sub), get(t, &active), s.list(t)), before);
+
+    // The departure defaults to tomorrow. Match it without any prior scheduled swap.
+    join["date"] = json!("2026-03-09");
+    let swap = s.bulk(t, json!([leave, join]), 200);
+    let departing = &swap["data"][0];
+    let arriving = &swap["data"][1];
+    assert_eq!(departing["result"], "deactivated");
+    assert_eq!(departing["license"]["id"], a["id"]);
+    assert_eq!(arriving["result"], "created");
+    assert_eq!(arriving["license"]["external_license_id"], "c");
+    let midnight = "2026-03-09T07:00:00Z";
+    assert_eq!(departing["license"]["end_date"], midnight);
+    assert_eq!(arriving["license"]["start_date"], midnight);
+    assert_eq!(get(t, &sub), before.0);
+    for (at, occupant) in [
+        ("2026-03-09T06:59:59Z", &a),
+        (midnight, &arriving["license"]),
+    ] {
+        advance(&c, at);
+        let page = get(t, &active);
+        let rows = page["data"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.contains(&b));
+        assert!(rows.iter().any(|r| r["id"] == occupant["id"]));
+        assert_eq!(
+            get(t, &sub)["fixed_fee_quantity_schedule"],
+            before.0["fixed_fee_quantity_schedule"]
+        );
+    }
+}
+
+#[test]
 fn activation_reopens_pending_end_and_explicit_deactivation_uses_midnight() {
     let c = client(None);
     let t = &c.twin;
@@ -392,7 +530,14 @@ fn activation_reopens_pending_end_and_explicit_deactivation_uses_midnight() {
     assert_eq!(reopened["data"][0]["license"]["id"], a["id"]);
     assert!(reopened["data"][0]["license"]["end_date"].is_null());
     let path = format!("/licenses/{}/deactivate", id(&a));
-    call(t, "POST", &path, json!({"end_date":"2026-03-05"}), 400);
+    assert_invalid(
+        call(t, "POST", &path, json!({"end_date":"2026-03-05"}), 400),
+        "end_date",
+    );
+    assert_eq!(
+        get(t, &format!("/licenses/{}", id(&a))),
+        reopened["data"][0]["license"]
+    );
     let stopped = call(t, "POST", &path, json!({"end_date":"2026-03-08"}), 200);
     assert_eq!(stopped["status"], "inactive");
     assert_eq!(stopped["end_date"], "2026-03-08T08:00:00Z");
@@ -409,7 +554,10 @@ fn quantity_transitions_constrain_occupants_in_both_directions() {
     let t = &c.twin;
     let s = Setup::new(t, false);
     let price = &s.plan["prices"][0];
-    let path = format!("/subscriptions/{}/update_fixed_fee_quantity", s.sub);
+    let subscription = format!("/subscriptions/{}", s.sub);
+    let path = format!("{subscription}/update_fixed_fee_quantity");
+    let active = format!("/licenses?{}&status=active", s.query());
+    let read = || (get(t, &subscription), get(t, &active), s.list(t));
     let edit = |quantity: Value, status: u16| {
         call(
             t,
@@ -419,40 +567,64 @@ fn quantity_transitions_constrain_occupants_in_both_directions() {
             status,
         )
     };
-    post(t, "/licenses", s.seat("a"));
-    edit(json!(1.5), 400);
-    edit(json!(1), 200);
-    call(t, "POST", "/licenses", s.seat("b"), 400);
+    let initial = get(t, &subscription);
+    assert_eq!(initial["fixed_fee_quantity_schedule"][0]["quantity"], 2);
+    assert_eq!(
+        get(t, &format!("/licenses?subscription_id={}", s.sub))["data"],
+        json!([])
+    );
+    let a = post(t, "/licenses", s.seat("a"));
+    let before = read();
+    assert_eq!(before.1["data"], json!([a]));
+    assert_invalid(edit(json!(1.5), 400), "billing");
+    assert_eq!(read(), before);
+    let changed = edit(json!(1), 200);
+    let scheduled = read();
+    assert_eq!(
+        scheduled.0["fixed_fee_quantity_schedule"],
+        changed["fixed_fee_quantity_schedule"]
+    );
+    assert_eq!(
+        scheduled.0["price_intervals"][0]["fixed_fee_quantity_transitions"],
+        json!([
+            {"price_id":id(price),"effective_date":"2026-03-12T07:00:00Z","quantity":1}
+        ])
+    );
+    assert_invalid(
+        call(t, "POST", "/licenses", s.seat("b"), 400),
+        "fixed_price_quantity",
+    );
+    assert_eq!(read(), scheduled);
     let mut b = s.seat("b");
     b["end_date"] = json!("2026-03-12");
-    post(t, "/licenses", b);
-    edit(json!(0), 400);
+    let b = post(t, "/licenses", b);
+    assert_eq!(b["end_date"], "2026-03-12T07:00:00Z");
+    let occupied = read();
+    assert_eq!(occupied.1["data"].as_array().unwrap().len(), 2);
+    assert_invalid(edit(json!(0), 400), "billing");
+    assert_eq!(read(), occupied);
     let extra = post(
         t,
         "/prices",
         json!({"item_id":price["item"]["id"],"currency":"USD","name":"Overlapping seats","cadence":"monthly",
         "model_type":"unit","unit_config":{"unit_amount":"5"},"fixed_price_quantity":2,"license_type_id":s.kind}),
     );
-    call(
+    let overlap = call(
         t,
         "POST",
         &format!("/subscriptions/{}/price_intervals", s.sub),
         json!({"add":[{"start_date":"2026-03-10","price_id":id(&extra)}]}),
         400,
     );
-    let sub = get(t, &format!("/subscriptions/{}", s.sub));
-    assert_eq!(sub["price_intervals"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        sub["price_intervals"][0]["price"]["fixed_price_quantity"],
-        2
-    );
+    assert_invalid(overlap, "billing");
+    assert_eq!(read(), occupied);
+    advance(&c, "2026-03-12T06:59:59Z");
+    assert_eq!(get(t, &active), occupied.1);
     advance(&c, "2026-03-12T07:00:00Z");
+    assert_eq!(get(t, &active)["data"], json!([a]));
     assert_eq!(
-        get(t, &format!("/licenses?{}&status=active", s.query()))["data"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
+        get(t, &format!("/licenses/{}", id(&b)))["status"],
+        "inactive"
     );
 }
 
@@ -462,7 +634,7 @@ fn daily_rows_keep_separate_floors_cursor_filters_and_cycle_reset() {
     let t = &c.twin;
     let s = Setup::new(t, false);
     let a = post(t, "/licenses", s.seat("a"));
-    post(t, "/licenses", s.seat("b"));
+    let b = post(t, "/licenses", s.seat("b"));
     ingest(t, json!([event("one", "a", "2026-03-08T09:00:00Z", 16)]));
     advance(&c, "2026-03-09T08:00:00Z");
     ingest(
@@ -490,17 +662,40 @@ fn daily_rows_keep_separate_floors_cursor_filters_and_cycle_reset() {
     let token = first["pagination_metadata"]["next_cursor"]
         .as_str()
         .unwrap();
-    call(
+    let wrong_filter = call(
         t,
         "GET",
         &format!("{path}&group_by=day&cursor={token}"),
         Value::Null,
         400,
     );
+    assert_invalid(wrong_filter, "cursor");
     let second = get(t, &format!("{grouped}&cursor={token}"));
-    assert_eq!(second["data"].as_array().unwrap().len(), 2);
-    assert_eq!(second["data"][0]["start_date"], "2026-03-09");
     assert_eq!(second["pagination_metadata"]["has_more"], false);
+    for (page, date, expected) in [
+        (
+            &first,
+            "2026-03-08",
+            [(&a, json!(8), json!(2)), (&b, json!(0), json!(10))],
+        ),
+        (
+            &second,
+            "2026-03-09",
+            [(&a, json!(4), json!(0)), (&b, json!(0.5), json!(9.5))],
+        ),
+    ] {
+        let rows = page["data"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (seat, spent, left) in expected {
+            let row = rows.iter().find(|r| r["license_id"] == seat["id"]).unwrap();
+            assert_eq!(row["external_license_id"], seat["external_license_id"]);
+            assert_eq!(row["start_date"], date);
+            assert_eq!(row["pricing_unit"], "USD");
+            assert_eq!(row["allocated_credits"], 10);
+            assert_eq!(row["consumed_credits"], spent);
+            assert_eq!(row["remaining_credits"], left);
+        }
+    }
     assert_eq!(get(t, &path)["data"].as_array().unwrap().len(), 2);
     call(
         t,
@@ -524,6 +719,7 @@ fn daily_rows_keep_separate_floors_cursor_filters_and_cycle_reset() {
     amendment.as_object_mut().unwrap().remove("idempotency_key");
     call(t, "PUT", "/events/two", amendment, 200);
     assert_eq!(usage(t, &a)["remaining_credits"], 2);
+    assert_eq!(usage(t, &b)["remaining_credits"], 5.5);
     advance(&c, "2026-04-01T07:00:00Z");
     let next = usage(t, &a);
     assert_eq!(next["start_date"], "2026-04-01");
@@ -603,12 +799,31 @@ fn eligibility_is_explicit_scoped_and_frozen_on_plan_versions() {
     assert_eq!(usd["allocated_credits"], 10);
     assert_eq!(usd["remaining_credits"], 4);
     assert_eq!(usd["allocation_eligible_credits"], 6);
+    // Twin-only attribution fields include active usage on an unlinked price.
+    assert_eq!(usd["consumed_credits"], 18);
+    assert_eq!(usd["shared_pool_credits"], 12);
     let other = rows
         .iter()
         .find(|r| r["pricing_unit"] == "credits")
         .unwrap();
     assert_eq!(other["allocated_credits"], 0);
     assert_eq!(other["shared_pool_credits"], 12);
+
+    // Verify the actual USD draw separately from the reported attribution.
+    // The unlinked price bills all twelve tagged and two untagged units.
+    let ledger = get(
+        t,
+        &format!("/customers/{}/credits/ledger?currency=USD", s.customer),
+    );
+    assert_eq!(ledger["pagination_metadata"]["has_more"], false);
+    let draws: Vec<_> = ledger["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["entry_type"] == "decrement" && r["price_id"] == v2["prices"][2]["id"])
+        .map(|r| &r["amount"])
+        .collect();
+    assert_eq!(draws, vec![&json!(14)]);
 }
 
 #[test]
@@ -697,8 +912,11 @@ fn invalid_pool_terms_do_not_publish_and_shared_grants_cannot_create_seats() {
     );
     let mut seat = s.seat("a");
     seat["subscription_id"] = sub["id"].clone();
-    call(t, "POST", "/licenses", seat, 400);
-    assert!(s.list(t).as_array().unwrap().is_empty());
+    let list = format!("/licenses?subscription_id={}", id(&sub));
+    let empty = get(t, &list);
+    assert_eq!(empty["data"], json!([]));
+    assert_invalid(call(t, "POST", "/licenses", seat, 400), "license");
+    assert_eq!(get(t, &list), empty);
 }
 
 fn ordinary_download_price(t: &Twin, s: &Setup) -> Value {
@@ -1069,21 +1287,30 @@ fn hundred_operations_collect_errors_and_preserve_occupants() {
     ops[42]["license_type_id"] = json!("unknown");
     ops[99]["active"] = json!("no");
     let r = s.bulk(t, json!(ops), 400);
-    let indices: Vec<_> = r["validation_errors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["index"].as_u64().unwrap())
-        .collect();
-    assert_eq!(indices, vec![42, 99]);
+    assert_eq!(
+        r["validation_errors"],
+        json!([
+            {"index":42,"field":"operations[42]","message":"invalid license or date"},
+            {"index":99,"field":"operations[99]","message":"invalid operation"}
+        ])
+    );
     assert_eq!(s.list(t), original);
     ops[42] = s.op("42", false);
     ops[99] = s.op("99", false);
-    assert_eq!(
-        s.bulk(t, json!(ops), 200)["data"].as_array().unwrap().len(),
-        100
-    );
-    assert_eq!(s.bulk(t, json!(ops), 200)["data"][0]["result"], "unchanged");
+    let mut created = s.bulk(t, json!(ops), 200);
+    let results = created["data"].as_array().unwrap();
+    assert_eq!(results.len(), 100);
+    for (i, (op, row)) in ops.iter().zip(results).enumerate() {
+        assert_eq!(row["external_license_id"], op["external_license_id"]);
+        assert_eq!(row["license_type_id"], s.kind);
+        assert_eq!(row["result"], if i == 0 { "created" } else { "unchanged" });
+        assert_eq!(row["license"].is_null(), i != 0);
+    }
+    let after = s.list(t);
+    assert_eq!(after, json!([results[0]["license"]]));
+    created["data"][0]["result"] = json!("unchanged");
+    assert_eq!(s.bulk(t, json!(ops), 200), created);
+    assert_eq!(s.list(t), after);
 }
 
 // Each fixture below has one occupant, so all three lookups must agree.
@@ -1256,4 +1483,88 @@ fn exact_end_cannot_use_personal_pool_or_write_off() {
     assert_eq!(charges.iter().map(|r| &r.waived).sum::<Amount>(), amount(1));
     assert_eq!(bill, amount(2));
     assert_eq!(shared["USD"], amount(0));
+}
+
+// LICENSES-07. Exercise persisted drawdown and invoicing through public reads.
+// The private clock is the only control used after initialization.
+#[test]
+fn seat_transfer_reconciles_usage_shared_draw_and_renewal_invoice() {
+    for waive in [false, true] {
+        let c = client(None);
+        let t = &c.twin;
+        let s = Setup::new(t, waive);
+        let a = post(t, "/licenses", s.seat("a/1+"));
+        let b = post(t, "/licenses", s.seat("b"));
+        let credits = format!("/customers/{}/credits", s.customer);
+        let balance = || get(t, &format!("{credits}/balance?currency=USD"))["balance"].clone();
+        post(
+            t,
+            &format!("{credits}/ledger_entry"),
+            json!({"entry_type":"increment","currency":"USD","amount":4}),
+        );
+        assert_eq!(balance(), 4);
+        let at = "2026-03-08T10:00:00Z";
+        let reports = json!([event("base", "a/1+", at, 20), event("move", "a/1+", at, 12)]);
+        ingest(t, reports.clone());
+        let check = |moved: bool| {
+            let first = usage(t, &a);
+            let second = usage(t, &b);
+            assert_eq!(first["allocated_credits"], 10);
+            assert_eq!(first["consumed_credits"], if moved { 10 } else { 16 });
+            assert_eq!(first["remaining_credits"], 0);
+            assert_eq!(second["consumed_credits"], if moved { 6 } else { 0 });
+            assert_eq!(second["remaining_credits"], if moved { 4 } else { 10 });
+            assert_eq!(balance(), if waive || moved { 4 } else { 0 });
+        };
+        check(false);
+        ingest(t, reports);
+        check(false);
+        for external in ["b", "a/1+"] {
+            let mut edit = event("move", external, at, 12);
+            edit.as_object_mut().unwrap().remove("idempotency_key");
+            call(t, "PUT", "/events/move", edit, 200);
+            check(external == "b");
+        }
+        advance(&c, "2026-04-01T07:00:00Z");
+        for seat in [&a, &b] {
+            let row = usage(t, seat);
+            assert_eq!(row["start_date"], "2026-04-01");
+            assert_eq!(row["remaining_credits"], 10);
+        }
+        // Wait past the fixture's ten-day reporting grace before checking issuance.
+        advance(&c, "2026-04-12T07:00:00Z");
+        let invoices = get(t, "/invoices");
+        let docs = invoices["data"].as_array().unwrap();
+        assert_eq!(docs.len(), 2);
+        let renewal = docs
+            .iter()
+            .find(|doc| doc["invoice_date"] == "2026-04-01T07:00:00Z")
+            .unwrap();
+        assert_eq!(renewal["subscription"]["id"], s.sub);
+        assert_eq!(renewal["currency"], "USD");
+        assert_eq!(renewal["status"], "issued");
+        assert_eq!(renewal["total"], if waive { "150.00" } else { "152.00" });
+        let lines = renewal["line_items"].as_array().unwrap();
+        assert_eq!(lines.len(), 2);
+        let line = |i: usize| {
+            lines
+                .iter()
+                .find(|l| l["price"]["id"] == s.plan["prices"][i]["id"])
+                .unwrap()
+        };
+        assert_eq!(line(0)["amount"], "150.00");
+        let calls = line(1);
+        assert_eq!(calls["start_date"], "2026-03-01T08:00:00Z");
+        assert_eq!(calls["end_date"], renewal["invoice_date"]);
+        assert_eq!(
+            calls["adjusted_subtotal"],
+            if waive { "0.00" } else { "6.00" }
+        );
+        assert_eq!(
+            calls["credits_applied"],
+            if waive { "0.00" } else { "4.00" }
+        );
+        assert_eq!(calls["amount"], if waive { "0.00" } else { "2.00" });
+        assert_eq!(balance(), if waive { 4 } else { 0 });
+    }
 }

@@ -140,7 +140,7 @@ fn mappings(input: &Input, state: &mut State) -> Result<Reply> {
             list[index].clone()
         }
     };
-    save(state, &id, list);
+    save(state, &id, list, input.method != Method::DELETE);
     Ok(json(if create { 201 } else { 200 }, result))
 }
 
@@ -165,7 +165,7 @@ fn remove(list: &mut Vec<Value>, index: usize) -> Value {
     removed
 }
 
-fn save(state: &mut State, id: &str, list: Vec<Value>) {
+fn save(state: &mut State, id: &str, list: Vec<Value>, linking: bool) {
     let linked = match default_mapping(state, id) {
         Some(map) => map["provider_customer_id"].is_string(),
         None => super::stored(state, id).is_some_and(|row| row["payment_provider_id"].is_string()),
@@ -174,8 +174,10 @@ fn save(state: &mut State, id: &str, list: Vec<Value>) {
         .resources
         .insert(format!("{MAPS}{id}"), Value::Array(list));
     // Apply the later-link default only on acquiring a provider customer.
-    // Replacing a linked target must preserve a manual opt-out.
-    if !linked
+    // Automatic fallback on removal must preserve a manual opt-out, even
+    // when the removed default's provider customer ID had been cleared.
+    if linking
+        && !linked
         && default_mapping(state, id).is_some_and(|map| map["provider_customer_id"].is_string())
         && let Some(row) = state.resources.get_mut(&format!("{ROW}{id}"))
         && row["deleted"] != true
@@ -220,7 +222,7 @@ pub(super) fn disconnect(state: &mut State, connections: &[&str]) {
         while let Some(index) = list.iter().position(removed) {
             remove(&mut list, index);
         }
-        save(state, &id, list);
+        save(state, &id, list, false);
     }
 }
 

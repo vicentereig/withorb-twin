@@ -4,7 +4,7 @@
 mod parser;
 pub mod query;
 mod usage;
-pub(crate) use usage::metric_quantity;
+pub(crate) use usage::{current_meters, metric_quantity};
 
 use crate::{
     http::{Input, Reply, Routes, json, problem, validation},
@@ -106,7 +106,7 @@ fn list(input: &Input, state: &State) -> Result<Reply> {
         }
     }
     let mut reply = input.page(rows)?;
-    if let Some(data) = reply.body["data"].as_array_mut() {
+    if let Some(data) = reply.body.get_mut("data").and_then(Value::as_array_mut) {
         for row in data {
             *row = wire(state, row);
         }

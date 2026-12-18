@@ -1,0 +1,47 @@
+{
+  "source": "synthetic",
+  "client": "rust-loopback",
+  "retries": 0,
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "initial": "empty",
+  "interactions": [
+    {
+      "offset_seconds": 0,
+      "request": {"account":"synthetic","method":"POST","target":"/items","headers":{},"body":{"name":"Requests"}},
+      "reply": {"status":201,"headers":{},"body":{"id":"{{item}}","name":"Requests","created_at":"2026-03-01T00:00:00Z","metadata":{},"external_connections":[],"archived_at":null}},
+      "bind": {"/body/id":"{{item}}"}
+    },
+    {
+      "offset_seconds": 1,
+      "request": {"account":"synthetic","method":"POST","target":"/metrics","headers":{"idempotency-key":"calls-create"},"body":{"name":"Calls","description":null,"item_id":"{{item}}","sql":"SELECT COUNT(*) FROM events","status":"draft"}},
+      "reply": {"status":201,"headers":{"idempotency-key":"calls-create"},"body":{"name":"Calls","description":null,"sql":"SELECT COUNT(*) FROM events","status":"draft","id":"{{metric}}","item":{"id":"{{item}}","name":"Requests","created_at":"2026-03-01T00:00:00Z","metadata":{},"external_connections":[],"archived_at":null},"metadata":{},"parameter_definitions":null}},
+      "bind": {"/body/id":"{{metric}}"}
+    },
+    {
+      "offset_seconds": 1,
+      "request": {"account":"synthetic","method":"GET","target":"/metrics/{{metric}}","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"name":"Calls","description":null,"sql":"SELECT COUNT(*) FROM events","status":"draft","id":"{{metric}}","item":{"id":"{{item}}","name":"Requests","created_at":"2026-03-01T00:00:00Z","metadata":{},"external_connections":[],"archived_at":null},"metadata":{},"parameter_definitions":null}}
+    },
+    {
+      "offset_seconds": 2,
+      "request": {"account":"synthetic","method":"POST","target":"/metrics","headers":{"idempotency-key":"calls-create"},"body":{"name":"Calls","description":null,"item_id":"{{item}}","sql":"SELECT COUNT(*) FROM events","status":"active"}},
+      "reply": {"status":409,"headers":{"idempotency-key":"calls-create"},"body":{"status":409,"title":"Request key already in use","detail":"Request key already in use","type":"https://docs.withorb.com/reference/error-responses#409-resource-conflict"}}
+    },
+    {
+      "offset_seconds": 2,
+      "request": {"account":"synthetic","method":"GET","target":"/metrics/{{metric}}","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"name":"Calls","description":null,"sql":"SELECT COUNT(*) FROM events","status":"draft","id":"{{metric}}","item":{"id":"{{item}}","name":"Requests","created_at":"2026-03-01T00:00:00Z","metadata":{},"external_connections":[],"archived_at":null},"metadata":{},"parameter_definitions":null}}
+    },
+    {
+      "offset_seconds": 3,
+      "request": {"account":"synthetic","method":"POST","target":"/metrics","headers":{"idempotency-key":"calls-create"},"body":{"name":"Calls","description":null,"item_id":"{{item}}","sql":"SELECT COUNT(*) FROM events","status":"draft"}},
+      "reply": {"status":201,"headers":{"idempotency-key":"calls-create","idempotent-replayed":"true"},"body":{"name":"Calls","description":null,"sql":"SELECT COUNT(*) FROM events","status":"draft","id":"{{metric}}","item":{"id":"{{item}}","name":"Requests","created_at":"2026-03-01T00:00:00Z","metadata":{},"external_connections":[],"archived_at":null},"metadata":{},"parameter_definitions":null}}
+    },
+    {
+      "offset_seconds": 3,
+      "request": {"account":"synthetic","method":"GET","target":"/metrics","headers":{}},
+      "reply": {"status":200,"headers":{},"body":{"data":[{"name":"Calls","description":null,"sql":"SELECT COUNT(*) FROM events","status":"draft","id":"{{metric}}","item":{"id":"{{item}}","name":"Requests","created_at":"2026-03-01T00:00:00Z","metadata":{},"external_connections":[],"archived_at":null},"metadata":{},"parameter_definitions":null}],"pagination_metadata":{"has_more":false,"next_cursor":null}}}
+    }
+  ]
+}

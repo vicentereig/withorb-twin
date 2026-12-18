@@ -196,6 +196,10 @@ fn late(s: &Server) -> Value {
     let committed = rows(s, "decrement");
     assert_eq!(committed[0]["id"], debits[0]["id"]);
     assert_eq!(committed[0]["entry_status"], "committed");
+    assert_eq!(
+        rows(s, "credit_block_expiry")[0]["entry_status"],
+        "committed"
+    );
     issue(s, &committed[0])
 }
 
@@ -383,7 +387,16 @@ fn lower_basis_then_created_then_id_midday_and_pending_excluded() {
 fn child_spends_parent_pool_and_fixed_arrears_draw_at_close() {
     let s = Server::configured(None, json!({"flags":{"customer_hierarchy":true}}));
     let payer = s.customer("a");
-    let child=s.post("/customers",json!({"name":"Child","external_customer_id":"b","email":"a@example.invalid","hierarchy":{"parent_customer_id":payer.strip_prefix("/customers/").unwrap()}}));
+    let parent_id = payer.strip_prefix("/customers/").unwrap();
+    let make_child = |name: &str| {
+        s.post(
+            "/customers",
+            json!({"name":"Child","external_customer_id":name,"email":"a@example.invalid",
+                "hierarchy":{"parent_customer_id":parent_id}}),
+        )
+    };
+    let child = make_child("b");
+    let sibling = make_child("c");
     let p = price(&s);
     let fee = |advance| json!({"name":if advance {"advance"}else{"arrears"},"model_type":"unit","fixed_price_quantity":1,"unit_config":{"unit_amount":"3"},"billed_in_advance":advance,"item_id":p["item_id"],"cadence":"monthly"});
     let plan=s.post("/plans",json!({"name":"Group","currency":"USD","prices":[{"price":p},{"price":fee(true)},{"price":fee(false)}]}));
@@ -391,7 +404,7 @@ fn child_spends_parent_pool_and_fixed_arrears_draw_at_close() {
         "/subscriptions",
         json!({"plan_id":id(&plan),"external_customer_id":"a","usage_customer_ids":[id(&child)]}),
     );
-    grant(&s, 12, json!({}));
+    let parent_funds = grant(&s, 12, json!({}));
     let path = format!("/customers/{}", id(&child));
     let child_funds = s.entry(
         &path,
@@ -400,13 +413,32 @@ fn child_spends_parent_pool_and_fixed_arrears_draw_at_close() {
     advance(&s, AT);
     let mut report = event("child", 4);
     report["external_customer_id"] = json!("b");
-    ingest(&s, json!([report, event("ignored", 2)]));
+    let mut excluded = event("sibling", 8);
+    excluded["external_customer_id"] = json!("c");
+    ingest(&s, json!([report, excluded, event("ignored", 2)]));
     assert_eq!(s.get(SUMMARY)["balance"], 8);
     advance(&s, "2026-04-01T00:00:00Z");
     assert_eq!(s.get(SUMMARY)["balance"], 5);
     assert_eq!(s.get(&block(&child_funds))["balance"], 7);
+    assert_eq!(
+        s.get(&format!("{path}/credits/ledger?currency=USD"))["data"],
+        json!([child_funds])
+    );
+    assert_eq!(
+        s.get(&format!(
+            "/customers/{}/credits/ledger?currency=USD",
+            id(&sibling)
+        ))["data"],
+        json!([])
+    );
     let debits = rows(&s, "decrement");
     assert_eq!(debits.len(), 2);
+    for debit in &debits {
+        assert_eq!(debit["customer"]["id"], parent_id);
+        assert_eq!(debit["credit_block"], parent_funds["credit_block"]);
+        assert!(debit["actor"].is_null());
+    }
+    assert_eq!(debits[0]["amount"], 4);
     assert_eq!(debits[1]["amount"], 3);
     assert_ne!(debits[0]["price_id"], debits[1]["price_id"]);
     assert_eq!(debits[0]["invoice_id"], debits[1]["invoice_id"]);
@@ -593,5 +625,91 @@ fn historical_deletion_reuses_expired_funds_and_leaves_today_alone() {
             Ok(())
         })
         .unwrap();
+    frozen(&s, &issued);
+}
+
+// LEDGER-04. Exercise all three tiebreakers independently in each scope.
+// The other item's funds count toward the threshold even during overage.
+#[test]
+fn scoped_then_global_priority_and_unrelated_credits_during_overage() {
+    let s = Server::open(None);
+    s.customer("a");
+    let p = price(&s);
+    subscribe(&s, json!([{"price":p}]));
+    let other = grant(
+        &s,
+        6,
+        json!({"filters":[{"field":"item_id","operator":"includes","values":["B"]}]}),
+    );
+    let mut expected = Vec::new();
+    for (scoped, first, last) in [
+        (true, "2026-03-05", "2026-03-06"),
+        (false, "2026-03-03", "2026-03-04"),
+    ] {
+        let buy = |expiry: &str, basis: &str| {
+            let mut terms = json!({"expiry_date":expiry,"per_unit_cost_basis":basis,
+                "invoice_settings":{"auto_collection":false,"net_terms":0}});
+            if scoped {
+                terms["filters"] =
+                    json!([{"field":"item_id","operator":"includes","values":[p["item_id"]]}]);
+            }
+            grant(&s, 1, terms)
+        };
+        let expensive = buy(last, "0.80");
+        let older = buy(last, "0.25");
+        advance(
+            &s,
+            if scoped {
+                "2026-03-01T01:00:00Z"
+            } else {
+                "2026-03-01T02:00:00Z"
+            },
+        );
+        let newer = buy(last, "0.25");
+        let soon = buy(first, "0.90");
+        expected.extend([soon, older, newer, expensive]);
+    }
+    let mut rule = rule();
+    rule["threshold"] = json!("0");
+    rule["currency"] = json!("USD");
+    s.post(&format!("{C}/credits/top_ups"), rule);
+    let invoices = s.get("/invoices");
+    advance(&s, AT);
+    ingest(&s, json!([event("overage", 12)]));
+    let draws = rows(&s, "decrement");
+    assert_eq!(draws.len(), expected.len());
+    for (draw, grant) in draws.iter().zip(expected) {
+        assert_eq!(draw["credit_block"], grant["credit_block"]);
+        assert_eq!(draw["amount"], 1);
+    }
+    assert_eq!(s.get(&block(&other))["balance"], 6);
+    assert_eq!(s.get(SUMMARY)["balance"], 6);
+    assert_eq!(s.get(SUMMARY)["pending_payment_balance"], 0);
+    assert_eq!(s.get("/invoices"), invoices);
+    let doc = issue(&s, &draws[0]);
+    assert_eq!(doc["line_items"][0]["credits_applied"], "8");
+    assert_eq!(doc["total"], "4.00");
+}
+
+#[test]
+fn grace_correction_spills_into_backdated_fallback_without_reissuing() {
+    let s = Server::open(None);
+    let issued = late(&s);
+    let original = rows(&s, "decrement")[0]["credit_block"].clone();
+    let fallback = grant(&s, 5, json!({"effective_date":"2026-03-01"}));
+    assert_eq!(s.get(SUMMARY)["balance"], 5);
+    let mut edit = event("one", 8);
+    edit.as_object_mut().unwrap().remove("idempotency_key");
+    s.call("PUT", "/events/one", edit, &[], 200);
+    let draws = rows(&s, "decrement");
+    assert_eq!(draws.len(), 2);
+    assert_eq!(draws[0]["credit_block"], original);
+    assert_eq!(draws[0]["amount"], 10);
+    assert_eq!(draws[1]["credit_block"], fallback["credit_block"]);
+    assert_eq!(draws[1]["amount"], 2);
+    assert!(rows(&s, "credit_block_expiry").is_empty());
+    assert_eq!(s.get(&block(&fallback))["balance"], 3);
+    assert_eq!(s.get(SUMMARY)["balance"], 3);
+    assert_eq!(issued["line_items"][0]["credits_applied"], "7");
     frozen(&s, &issued);
 }

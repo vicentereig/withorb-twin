@@ -7,6 +7,8 @@ mod control;
 #[allow(dead_code)]
 #[path = "ledger/server.rs"]
 mod server;
+#[path = "vcr/strict.rs"]
+mod strict;
 use orb_twin::{http, rating, reporting, runtime};
 use serde_json::{Value, json};
 use server::Server;
@@ -138,14 +140,16 @@ fn locked_revision_is_signed_once_and_survives_restart_and_restore() {
     advance(&s, "2026-05-01T06:59:59Z");
     assert_eq!(post(&s, "orig", fixed())["recorded"], true);
     assert_eq!(
-        lock(&s, april, Transition::Pending, common::KEY)["error"],
-        "control_rejected"
+        lock(&s, april, Transition::Pending, common::KEY),
+        json!({"error":"control_rejected"})
     );
+    assert_eq!(action(&s, json!({"kind":"history"})), json!([]));
     advance(&s, "2026-05-01T07:00:00Z");
     assert_eq!(
-        lock(&s, april, Transition::Pending, "twin-limited")["error"],
-        "control_rejected"
+        lock(&s, april, Transition::Pending, "twin-limited"),
+        json!({"error":"control_rejected"})
     );
+    assert_eq!(action(&s, json!({"kind":"history"})), json!([]));
     assert_eq!(
         lock(&s, april, Transition::Pending, common::KEY)[0]["status"],
         "pending"
@@ -246,6 +250,22 @@ fn adjustments_earned_on_their_own_dates_and_separate_currencies() {
     ignored["id"] = json!("foreign");
     ignored["currency"] = json!("EUR");
     post(&s, "eur", ignored).unwrap();
+    for monthly in [false, true] {
+        let eur = report_action(
+            &s,
+            json!({"kind":"report","currency":"EUR","start":"2026-04-01",
+            "end":"2026-05-01","monthly":monthly,"axes":["invoice"]}),
+        );
+        assert_eq!(eur["currency"], "EUR");
+        assert_eq!(
+            eur["totals"],
+            json!({"recognized":"300.00","billed":"300.00","deferred":"0.00","unbilled":"0.00"})
+        );
+        assert_eq!(
+            eur["rows"].as_array().unwrap().len(),
+            if monthly { 1 } else { 30 }
+        );
+    }
     let mut free = line(
         "trial",
         json!({"kind":"prepaid","basis":"0","units":"10","draws":{"2026-04-03":"9"},"expiry":null}),
@@ -362,6 +382,8 @@ fn issued_one_off_excludes_tax_from_revenue_but_includes_it_in_collectible() {
         "model_type":"unit","unit_config":{"unit_amount":"6"}}]}));
     let inv = ok(&s, &format!("/invoices/{}/issue", id(&inv)), Value::Null);
     assert_eq!(inv["amount_due"], "13.20");
+    let path = format!("/invoices/{}", id(&inv));
+    assert_eq!(s.get(&path)["amount_due"], "13.20");
     let ar = |date: &str| report_action(&s, json!({"kind":"aging","currency":"USD","as_of":date}));
     let view = ar("2026-03-31");
     assert_eq!(view["rows"][0]["plan"], Value::Null);
@@ -381,6 +403,8 @@ fn issued_one_off_excludes_tax_from_revenue_but_includes_it_in_collectible() {
     advance(&s, "2026-03-15T00:00:00Z");
     let note=s.post("/credit_notes",json!({"reason":"order_change","line_items":[{"invoice_line_item_id":inv["line_items"][0]["id"],"amount":"2"}]}));
     assert_eq!(note["total"], "2.20");
+    assert_eq!(s.get(&path)["amount_due"], "11.00");
+    assert_eq!(s.get("/credit_notes")["data"][0]["id"], note["id"]);
     assert_eq!(import("credit")["recorded"], true);
     let net = run(&s, "2026-03-01", "2026-04-01", true, &[Axis::CreditNote]);
     assert_eq!(
@@ -397,7 +421,25 @@ fn issued_one_off_excludes_tax_from_revenue_but_includes_it_in_collectible() {
     assert_eq!(ar("2026-03-14")["totals"], json!({"current":"13.20"}));
     assert_eq!(ar("2026-03-19")["totals"], json!({"current":"11.00"}));
     assert_eq!(ar("2026-03-20")["rows"], json!([]));
-    import("settled");
+    let paid = s.get(&path);
+    assert_eq!(paid["status"], "paid");
+    assert_eq!(paid["payment_received_at"], "2026-03-20T00:00:00Z");
+    assert_eq!(paid["paid_at"], "2026-03-25T00:00:00Z");
+    let duplicate = s.call(
+        "POST",
+        &format!("{path}/mark_paid"),
+        json!({"payment_received_date":"2026-03-19"}),
+        &[],
+        400,
+    );
+    assert_eq!(
+        duplicate.body,
+        json!({"status":400,"title":"Invalid payment or credit operation",
+        "detail":"Invalid payment or credit operation","type":"https://docs.withorb.com/reference/error-responses#400-constraint-violation"})
+    );
+    assert_eq!(s.get(&path), paid);
+    assert_eq!(ar("2026-03-19")["totals"], json!({"current":"11.00"}));
+    assert_eq!(import("settled")["recorded"], true);
     assert_eq!(
         run(&s, "2026-03-01", "2026-04-01", true, &[Axis::CreditNote]),
         net
@@ -471,10 +513,14 @@ fn historical_simulation_and_fixture_pricing_are_private_and_read_only() {
     assert_eq!(compared, report_action(&s, simulation));
     for (q, n) in [
         ("0", "0.00"),
+        ("0.9999", "0.00"),
         ("1", "2.00"),
+        ("1.0001", "2.0002"),
         ("4", "8.00"),
         ("9", "8.00"),
+        ("9.9999", "8.00"),
         ("10", "10.00"),
+        ("10.0001", "10.0001"),
         ("11", "11.00"),
         ("16", "15.00"),
     ] {
@@ -489,6 +535,7 @@ fn historical_simulation_and_fixture_pricing_are_private_and_read_only() {
     assert_eq!(live(), before);
     for path in ["/simulations", "/reports", "/custom_pricing/deploy"] {
         s.call("POST", path, json!({}), &[], 404);
+        assert_eq!(live(), before);
     }
 }
 
@@ -537,3 +584,6 @@ fn rounding_reconciles_to_posted_cents_and_invalid_revisions_roll_back() {
         before
     );
 }
+
+#[path = "reporting/parity_53.rs"]
+mod parity_53;

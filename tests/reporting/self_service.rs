@@ -103,7 +103,37 @@ fn signed_delayed_depletion_after_purchase_rechecks_live_balance() {
     );
     post(&ledger, json!({"entry_type":"decrement","amount":1}));
     assert_eq!(access(get, &path, "api", now), Access::Block);
-    post(&ledger, json!({"entry_type":"increment","amount":7}));
+    let order = post(
+        &ledger,
+        json!({"entry_type":"increment","currency":"credits","amount":100000,
+        "per_unit_cost_basis":"0.0001","expiry_date":"2027-03-01",
+        "invoice_settings":{"require_successful_payment":true,"auto_collection":true,"net_terms":0}}),
+    );
+    let invoice = &order["created_invoices"][0];
+    assert_eq!(invoice["total"], "10.00");
+    let summary = || get(&format!("{path}/credits/balance?currency=credits"));
+    assert_eq!(summary()["pending_payment_balance"], 100000);
+    assert_eq!(access(get, &path, "api", now), Access::Block);
+    let paid = c.twin.call(
+        &format!("/invoices/{}/mark_paid", id(invoice)),
+        common::Options {
+            method: "POST",
+            body: Some(json!({"payment_received_date":"2026-03-01"})),
+            ..Default::default()
+        },
+    );
+    assert_eq!(paid.status, 200);
+    assert_eq!(paid.body["status"], "paid");
+    assert_eq!(summary()["pending_payment_balance"], 0);
+    assert_eq!(summary()["balance"], 100000);
+    // The newest block on page one cannot authorize this product.
+    let now = "2026-03-01T00:00:01Z".parse::<Instant>().unwrap();
+    c.ok(json!({"op":"advance","to":now}));
+    post(
+        &ledger,
+        json!({"entry_type":"increment","amount":2,"filters":[
+        {"field":"item_id","operator":"excludes","values":["api"]}]}),
+    );
     c.ok(json!({"op":"drain","limit":1000}));
     let capture = recorder
         .next()
@@ -113,8 +143,17 @@ fn signed_delayed_depletion_after_purchase_rechecks_live_balance() {
         alert["id"]
     );
     assert_eq!(capture["type"], wire);
+    assert_eq!(capture["customer"]["id"], customer["id"]);
     let resource = format!("/customers/{}", id(&capture["customer"]));
-    assert_eq!(access(get, &resource, "api", now), Access::Allow);
+    let paged = std::cell::Cell::new(false);
+    let read = |url: &str| {
+        if url.contains("&cursor=") {
+            paged.set(true);
+        }
+        get(url)
+    };
+    assert_eq!(access(read, &resource, "api", now), Access::Allow);
+    assert!(paged.get());
     recorder.empty();
 }
 
@@ -133,14 +172,29 @@ fn gated_purchase_scopes_future_grants_and_top_up_cap() {
     s.entry(&c,json!({"entry_type":"increment","amount":2,"filters":[{"field":"item_id","operator":"includes","values":["other"]}]}));
     assert_eq!(check(), Access::Block);
     let settings = json!({"auto_collection":true,"net_terms":0,"require_successful_payment":true});
-    let purchase = s.entry(
-        &c,
-        json!({"entry_type":"increment","amount":100000,"per_unit_cost_basis":"0.0001",
-        "currency":"credits","invoice_settings":settings,"expiry_date":"2027-03-01"}),
+    let purchase_path = format!("{c}/credits/ledger_entry");
+    let headers = [("Idempotency-Key", "purchase-53")];
+    let body = json!({"entry_type":"increment","amount":100000,"per_unit_cost_basis":"0.0001",
+        "currency":"credits","invoice_settings":settings,"expiry_date":"2027-03-01"});
+    let purchase = s
+        .call("POST", &purchase_path, body.clone(), &headers, 201)
+        .body;
+    let replay = s.call("POST", &purchase_path, body.clone(), &headers, 201);
+    assert_eq!(replay.headers["idempotent-replayed"], "true");
+    assert_eq!(replay.body, purchase);
+    let mut changed = body;
+    changed["amount"] = json!(200000);
+    let conflict = s.call("POST", &purchase_path, changed, &headers, 409);
+    assert_eq!(
+        conflict.body,
+        json!({"status":409,"title":"Request key already in use",
+        "detail":"Request key already in use","type":"https://docs.withorb.com/reference/error-responses#409-resource-conflict"})
     );
+    assert_eq!(s.get("/invoices")["data"].as_array().unwrap().len(), 1);
     let invoice = &purchase["created_invoices"][0];
     assert_eq!(invoice["total"], "10.00");
     assert_eq!(s.balance(&c)["pending_payment_balance"], 100000);
+    assert_eq!(s.balance(&c)["balance"], 2);
     assert_eq!(check(), Access::Block);
     s.entry(&c,json!({"entry_type":"increment","amount":1,"effective_date":"2026-03-02","expiry_date":"2026-03-03"}));
     assert_eq!(
@@ -168,14 +222,22 @@ fn gated_purchase_scopes_future_grants_and_top_up_cap() {
         "per_unit_cost_basis":"0.0001","invoice_settings":settings}),
     );
     assert_eq!(s.balance(&c)["pending_payment_balance"], 100000);
+    let pending = s.get("/invoices?status=issued");
+    assert_eq!(pending["data"].as_array().unwrap().len(), 1);
+    let pending_id = id(&pending["data"][0]);
+    assert_ne!(pending_id, id(invoice));
+    assert_eq!(pending["data"][0]["total"], "10.00");
     s.delete(&format!("{path}/{}", id(&top)));
     assert_eq!(s.balance(&c)["pending_payment_balance"], 0);
-    assert!(
-        s.get("/invoices?status=void")["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["status"] == "void")
+    assert_eq!(s.balance(&c)["balance"], 100002);
+    assert_eq!(s.get(&path)["data"], json!([]));
+    let voided = s.get("/invoices?status=void");
+    assert_eq!(voided["data"].as_array().unwrap().len(), 1);
+    assert_eq!(voided["data"][0]["status"], "void");
+    assert_eq!(id(&voided["data"][0]), pending_id);
+    assert_eq!(
+        s.get(&format!("/invoices/{}", id(invoice)))["status"],
+        "paid"
     );
 }
 
@@ -185,7 +247,7 @@ fn trial(s: &Server) -> (String, String, Value) {
         "/plans",
         json!({"name":"Trial","currency":"USD","prices":[]}),
     );
-    let sub=s.post("/subscriptions",json!({"external_customer_id":"trial","plan_id":id(&plan),"end_date":"2026-03-31T00:00:00Z"}));
+    let sub=s.post("/subscriptions",json!({"customer_id":s.get(&c)["id"],"plan_id":id(&plan),"end_date":"2026-03-31T00:00:00Z"}));
     assert_eq!(sub["end_date"], "2026-03-31T00:00:00Z");
     s.entry(&c,json!({"entry_type":"increment","amount":1000,"expiry_date":"2026-03-31","per_unit_cost_basis":"0"}));
     assert_eq!(s.balance(&c)["balance"], 1000);
@@ -235,13 +297,16 @@ fn trial_depletion_without_a_method_ends_service_and_history_prevents_repeat() {
     s.entry(&c, json!({"entry_type":"decrement","amount":1000}));
     let now = s.runtime().read(|st| Ok(st.now())).unwrap();
     assert_eq!(access(|p| s.get(p), &c, "api", now), Access::Block);
-    assert!(s.get(&c)["payment_provider_id"].is_null());
+    let customer = s.get(&c);
+    assert!(customer["payment_provider_id"].is_null());
+    assert_eq!(customer.get("default_payment_method"), Some(&Value::Null));
     let cancelled = ok(
         &s,
         &format!("{path}/cancel"),
         json!({"cancel_option":"immediate"}),
     );
     assert_eq!(cancelled["status"], "ended");
+    assert_eq!(s.get(&path)["status"], "ended");
     let history = s.get(&format!("{path}/schedule"));
     let used_trial = history["data"]
         .as_array()
@@ -265,6 +330,7 @@ fn upgrade_preserves_unused_manual_grant_until_original_expiry() {
         {"allocation_price":{"amount":"20","currency":"credits","cadence":"monthly","expires_at_end_of_cadence":true}}]}));
     advance(&s, "2026-03-08T00:00:00Z");
     s.entry(&c, json!({"entry_type":"decrement","amount":40}));
+    assert_eq!(s.balance(&c)["balance"], 960);
     s.call(
         "PUT",
         &c,
@@ -272,6 +338,7 @@ fn upgrade_preserves_unused_manual_grant_until_original_expiry() {
         &[],
         200,
     );
+    assert_eq!(s.get(&c).get("default_payment_method"), Some(&Value::Null));
     s.call(
         "POST",
         &format!("{c}/sync_payment_methods_from_gateway"),
@@ -279,11 +346,20 @@ fn upgrade_preserves_unused_manual_grant_until_original_expiry() {
         &[],
         204,
     );
-    let upgraded = ok(
-        &s,
-        &format!("{path}/schedule_plan_change"),
+    let customer = s.get(&c);
+    let method = &customer["default_payment_method"];
+    assert_eq!(method["customer_id"], customer["id"]);
+    assert_eq!(method["external_payment_method_id"], "card");
+    assert_eq!(method["default"], true);
+    let change = || {
+        s.call("POST",&format!("{path}/schedule_plan_change"),
         json!({"plan_id":id(&plan),"change_option":"immediate","billing_cycle_alignment":"plan_change_date"}),
-    );
+        &[("Idempotency-Key","upgrade-53")],200)
+    };
+    let upgraded = change().body;
+    let replay = change();
+    assert_eq!(replay.headers["idempotent-replayed"], "true");
+    assert_eq!(replay.body, upgraded);
     assert_eq!(path, format!("/subscriptions/{}", id(&upgraded)));
     assert!(upgraded["end_date"].is_null());
     assert_eq!(upgraded["plan"]["id"], plan["id"]);
@@ -296,13 +372,12 @@ fn upgrade_preserves_unused_manual_grant_until_original_expiry() {
             .any(|v| v["plan"]["id"] == trial["id"])
     );
     assert_eq!(s.balance(&c)["balance"], 980);
-    assert!(
-        s.get("/invoices")["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["total"] == "20.00" && i["subscription"]["id"] == upgraded["id"])
-    );
+    let invoices = s.get("/invoices");
+    assert_eq!(invoices["data"].as_array().unwrap().len(), 1);
+    let first = &invoices["data"][0];
+    assert_eq!(first["subscription"]["id"], upgraded["id"]);
+    assert_eq!(first["total"], "20.00");
+    assert_eq!(first["currency"], "USD");
     advance(&s, "2026-03-31T00:00:00Z");
     assert_eq!(s.balance(&c)["balance"], 20);
     assert_eq!(s.get(&path)["status"], "active");
@@ -318,6 +393,24 @@ fn native_trial_ends_without_terminating_subscription() {
     let path = format!("/subscriptions/{}", id(&sub));
     assert_eq!(sub["trial_info"]["end_date"], "2026-03-08T00:00:00Z");
     advance(&s, "2026-03-03T00:00:00Z");
+    let before = s.get(&path);
+    let invoices = s.get("/invoices");
+    let rejected = s.call(
+        "POST",
+        &format!("{path}/update_trial"),
+        json!({"trial_end_date":"2026-02-28T00:00:00Z"}),
+        &[],
+        400,
+    );
+    assert_eq!(
+        rejected.body,
+        json!({"status":400,"title":"Invalid request","detail":"Invalid request",
+        "type":"https://docs.withorb.com/reference/error-responses#400-request-validation-errors",
+        "validation_errors":["Invalid or missing trial_end_date"]})
+    );
+    assert_eq!(s.get(&path), before);
+    assert_eq!(s.get("/invoices"), invoices);
+    assert!(endings(&s).is_empty());
     let updated = ok(
         &s,
         &format!("{path}/update_trial"),
@@ -325,6 +418,7 @@ fn native_trial_ends_without_terminating_subscription() {
     );
     assert_eq!(updated["trial_info"]["end_date"], "2026-03-03T00:00:00Z");
     assert_eq!(updated["status"], "active");
+    assert_eq!(s.get(&path)["trial_info"], updated["trial_info"]);
     assert_eq!(endings(&s), ["subscription.trial_ended"]);
     // The regular term retains its March 1 anchor. Bill 29/31 of the fee.
     assert!(

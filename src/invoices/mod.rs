@@ -99,6 +99,15 @@ pub struct Config<'a> {
     reports: u32,
 }
 impl<'a> Config<'a> {
+    fn memo(&self, state: &State, doc: &Value, explicit: &Value) -> Value {
+        customers::sellers::invoice_memo(
+            state,
+            &doc["billing_entity_id"],
+            explicit,
+            &self.settings["default_invoice_memo"],
+        )
+    }
+
     fn new(providers: &'a BTreeMap<String, Value>, grace: &BTreeMap<String, u32>) -> Self {
         let settings = providers.get("invoices").unwrap_or(&Value::Null);
         let buffer = settings["buffer_seconds"]
@@ -444,6 +453,10 @@ pub(crate) fn reconcile(state: &mut State, r: &Runtime) -> Result<()> {
             continue;
         };
         details(&mut doc, &c);
+        // A one-off lacks a subscription schedule to rebuild it on seller edits.
+        if state.resources[&meta(&i)]["inherit_memo"] == true {
+            doc["memo"] = cfg.memo(state, &doc, &Value::Null);
+        }
         crate::alerts::producers::invoice_date(state, &doc)?;
         if doc["will_auto_issue"] == true {
             let at = instant(&doc["eligible_to_issue_at"])?;

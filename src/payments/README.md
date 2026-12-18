@@ -1,6 +1,8 @@
 # Synthetic payments and credit notes
 
-Run `cargo test --frozen --test payments` from the repository root. The [HTTP tests](../../tests/payments.rs) use the generated route table, account-scoped SQLite, the virtual clock and the pinned response validator. [T5 and T6](../../tests/payments/integration.rs) exercise rollback, signed callback delivery, historical usage and issued documents. T5 launches the executable, so its process must be able to install the offline sandbox. All expectations are synthetic. No payment or tax VCR recording was available.
+Run `cargo test --frozen -j 2 --test payments` from the repository root. The [HTTP tests](../../tests/payments.rs) use the generated route table, account-scoped SQLite, the virtual clock and the pinned response validator. [T5 and T6](../../tests/payments/integration.rs) exercise rollback, signed callback delivery, historical usage and issued documents. T5 and the settlement replay launch the executable, so its process must be able to install the offline sandbox.
+
+The [settlement cassette](../../tests/parity/49/settlement.json) records the local twin with the default synthetic fixture. The [independent request plan](../../tests/payments/parity_49.rs) checks settlement on March 4 for money received on March 2, keyed replay, failed writes and receipt regeneration. The [shared replay driver](../../tests/vcr/README.md) compares complete responses before and after restoring an empty checkpoint. Provider scripts, tax quotes, private notifications and exact error text are local test evidence. No hosted observations are included.
 
 ## Fixture settings
 

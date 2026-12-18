@@ -1,6 +1,6 @@
 # Billable metrics and subscription usage
 
-Run `cargo test --frozen --test metrics -- --test-threads=2` for the [service tests](../../tests/metrics.rs). The tests exercise SQLite across restart, loopback HTTP, the virtual clock and synthetic providers. The [event specification](../../spec/events.md), [parameter guide](../../sources/llms-full.txt#L11054), [query guide](../../sources/llms-full.txt#L11207), [advanced metrics](../../sources/llms-full.txt#L12105) and [pinned schemas](../../sources/orb-openapi.json) inform the behavior below. No playback cassettes were available. Undocumented decisions are local.
+Run `cargo test --frozen -j 2 --test metrics -- --test-threads=2` for the [service tests](../../tests/metrics.rs). The tests exercise SQLite across restart, loopback HTTP, the virtual clock and synthetic providers. The [synthetic create cassette](../../tests/parity/39/create.json) checks a keyed draft, a conflicting request, a replay and the resulting reads on clean and restored state. The [event specification](../../spec/events.md), [parameter guide](../../sources/llms-full.txt#L11054), [query guide](../../sources/llms-full.txt#L11207), [advanced metrics](../../sources/llms-full.txt#L12105) and [pinned schemas](../../sources/orb-openapi.json) inform the behavior below. Undocumented decisions are local. Hosted behavior remains unverified.
 
 ## Storage and interfaces
 

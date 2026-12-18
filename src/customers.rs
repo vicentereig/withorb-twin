@@ -15,6 +15,7 @@ use hyper::Method;
 use serde_json::{Value, json};
 
 const ROW: &str = "customer.row.";
+const DELETING: &str = "customer.deleting.";
 const ALIAS: &str = "customer.alias.";
 const INTERNAL: &str = "/customers/{customer_id}";
 const EXTERNAL: &str = "/customers/external_customer_id/{external_customer_id}";
@@ -66,6 +67,14 @@ pub fn resolve(state: &State, id: Option<&str>, alias: Option<&str>) -> Option<V
     };
     let row = stored(state, id)?;
     (row["deleted"] != true).then(|| project(state, row))
+}
+
+/// Existing subscription and invoice reads can still render the payer until
+/// cleanup. Billing jobs, new lookups and mutations must keep using resolve.
+pub fn billing_read_owner(state: &State, record: &Value) -> Option<Value> {
+    let id = record["customer"]["id"].as_str()?;
+    resolve(state, Some(id), None)
+        .or_else(|| state.resources.get(&format!("{DELETING}{id}")).cloned())
 }
 
 fn lookup<'a>(input: &Input, state: &'a State) -> Option<&'a Value> {
@@ -196,8 +205,6 @@ fn write(input: &Input, state: &mut State) -> Result<Reply> {
     Ok(json(if create { 201 } else { 200 }, customer))
 }
 
-// Fixture boundary until the invoice and subscription domains connect.
-// Linked records use the pinned response shapes, including customer.id.
 fn issued(state: &State, id: &str, usage_only: bool) -> bool {
     state.resources.iter().any(|(key, invoice)| {
         key.starts_with("customer.invoice.")
@@ -225,6 +232,8 @@ fn delete(input: &Input, state: &mut State) -> Result<Reply> {
         if input.fixture["mode"] == "live" && issued(state, id, false) {
             return Ok(constraint("Customer has issued invoices"));
         }
+        let payer = project(state, row);
+        state.resources.insert(format!("{DELETING}{id}"), payer);
         state
             .resources
             .insert(format!("{ROW}{id}"), json!({"id":id,"deleted":true}));
@@ -238,6 +247,7 @@ pub(crate) fn cleanup(state: &mut State, id: &str) {
     portal::cleanup(state, id);
     gateways::cleanup(state, id);
     state.resources.remove(&format!("{ROW}{id}"));
+    state.resources.remove(&format!("{DELETING}{id}"));
     state.resources.remove(&format!("customer.tax.{id}"));
     state.resources.retain(|key, row| {
         !(key.starts_with("customer.invoice.") || key.starts_with("customer.subscription."))

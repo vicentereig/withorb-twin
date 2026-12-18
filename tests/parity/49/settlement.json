@@ -1,0 +1,1445 @@
+{
+  "anchor": "2026-03-01T00:00:00.000Z",
+  "client": "rust-loopback",
+  "fixture": "8ac7d6874b8dcb681b62ee225aaed5cf4112d06fbfc81eb404c765bf66b4ca92",
+  "initial": "empty",
+  "interactions": [
+    {
+      "bind": {
+        "/body/id": "{{customer}}"
+      },
+      "offset_seconds": 0,
+      "reply": {
+        "body": {
+          "accounting_sync_configuration": null,
+          "additional_emails": [],
+          "auto_collection": false,
+          "auto_issuance": null,
+          "automatic_tax_enabled": false,
+          "balance": "0.00",
+          "billing_address": null,
+          "billing_entity_id": null,
+          "created_at": "2026-03-01T00:00:00Z",
+          "currency": "USD",
+          "default_payment_method": null,
+          "email": "a@example.invalid",
+          "email_delivery": false,
+          "exempt_from_automated_tax": null,
+          "external_customer_id": "a",
+          "hierarchy": {
+            "children": [],
+            "parent": null
+          },
+          "id": "{{customer}}",
+          "metadata": {},
+          "name": "Synthetic",
+          "payment_configuration": null,
+          "payment_provider": null,
+          "payment_provider_id": null,
+          "portal_url": "https://portal.invalid/dc883cc174282cb80b1355aa4eb812a78401f9067cec80cd90371811588af433",
+          "reporting_configuration": null,
+          "shipping_address": null,
+          "tax_id": null,
+          "tax_ids": [],
+          "timezone": "UTC"
+        },
+        "headers": {},
+        "status": 201
+      },
+      "request": {
+        "account": "synthetic",
+        "body": {
+          "currency": "USD",
+          "email": "a@example.invalid",
+          "external_customer_id": "a",
+          "name": "Synthetic"
+        },
+        "headers": {},
+        "method": "POST",
+        "target": "/customers"
+      }
+    },
+    {
+      "bind": {
+        "/body/id": "{{item}}"
+      },
+      "offset_seconds": 0,
+      "reply": {
+        "body": {
+          "archived_at": null,
+          "created_at": "2026-03-01T00:00:00Z",
+          "external_connections": [],
+          "id": "{{item}}",
+          "metadata": {},
+          "name": "Service"
+        },
+        "headers": {},
+        "status": 201
+      },
+      "request": {
+        "account": "synthetic",
+        "body": {
+          "name": "Service"
+        },
+        "headers": {},
+        "method": "POST",
+        "target": "/items"
+      }
+    },
+    {
+      "bind": {
+        "/body/id": "{{invoice}}"
+      },
+      "offset_seconds": 0,
+      "reply": {
+        "body": {
+          "amount_due": "50.01",
+          "auto_collection": {
+            "enabled": false,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": "a",
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": null,
+          "discounts": [],
+          "due_date": "2026-03-01T00:00:00Z",
+          "eligible_to_issue_at": null,
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": "https://invoice.invalid/hosted_38a0ce411bf0f18575ee52a4",
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": "https://invoice.invalid/pdf_5cdc5419256854183a88671f",
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": "2026-03-01T00:00:00Z",
+          "line_items": [
+            {
+              "adjusted_subtotal": "50.01",
+              "adjustments": [],
+              "amount": "50.01",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Service",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Service"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Service",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "50.01"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "50.01",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": null,
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": null,
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "issued",
+          "subscription": null,
+          "subtotal": "50.01",
+          "sync_failed_at": null,
+          "total": "50.01",
+          "voided_at": null,
+          "will_auto_issue": true
+        },
+        "headers": {},
+        "status": 201
+      },
+      "request": {
+        "account": "synthetic",
+        "body": {
+          "auto_collection": false,
+          "currency": "USD",
+          "external_customer_id": "a",
+          "invoice_date": "2026-03-01",
+          "line_items": [
+            {
+              "end_date": "2026-04-01",
+              "item_id": "{{item}}",
+              "model_type": "unit",
+              "name": "Service",
+              "quantity": 1,
+              "start_date": "2026-03-01",
+              "unit_config": {
+                "unit_amount": "50.01"
+              }
+            }
+          ],
+          "net_terms": 0,
+          "will_auto_issue": true
+        },
+        "headers": {},
+        "method": "POST",
+        "target": "/invoices"
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "reply": {
+        "body": {
+          "amount_due": "50.01",
+          "auto_collection": {
+            "enabled": false,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": "a",
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": null,
+          "discounts": [],
+          "due_date": "2026-03-01T00:00:00Z",
+          "eligible_to_issue_at": null,
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": "https://invoice.invalid/hosted_38a0ce411bf0f18575ee52a4",
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": "https://invoice.invalid/pdf_5cdc5419256854183a88671f",
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": "2026-03-01T00:00:00Z",
+          "line_items": [
+            {
+              "adjusted_subtotal": "50.01",
+              "adjustments": [],
+              "amount": "50.01",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Service",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Service"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Service",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "50.01"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "50.01",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": null,
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": null,
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "issued",
+          "subscription": null,
+          "subtotal": "50.01",
+          "sync_failed_at": null,
+          "total": "50.01",
+          "voided_at": null,
+          "will_auto_issue": true
+        },
+        "headers": {},
+        "status": 200
+      },
+      "request": {
+        "account": "synthetic",
+        "headers": {},
+        "method": "GET",
+        "target": "/invoices/{{invoice}}"
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "reply": {
+        "body": {
+          "detail": "Invalid payment or credit operation",
+          "status": 400,
+          "title": "Invalid payment or credit operation",
+          "type": "https://docs.withorb.com/reference/error-responses#400-constraint-violation"
+        },
+        "headers": {},
+        "status": 400
+      },
+      "request": {
+        "account": "synthetic",
+        "headers": {},
+        "method": "POST",
+        "target": "/invoices/{{invoice}}/regenerate_receipt_pdf"
+      }
+    },
+    {
+      "offset_seconds": 0,
+      "reply": {
+        "body": {
+          "amount_due": "50.01",
+          "auto_collection": {
+            "enabled": false,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": "a",
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": null,
+          "discounts": [],
+          "due_date": "2026-03-01T00:00:00Z",
+          "eligible_to_issue_at": null,
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": "https://invoice.invalid/hosted_38a0ce411bf0f18575ee52a4",
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": "https://invoice.invalid/pdf_5cdc5419256854183a88671f",
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": "2026-03-01T00:00:00Z",
+          "line_items": [
+            {
+              "adjusted_subtotal": "50.01",
+              "adjustments": [],
+              "amount": "50.01",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Service",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Service"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Service",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "50.01"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "50.01",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": null,
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": null,
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "issued",
+          "subscription": null,
+          "subtotal": "50.01",
+          "sync_failed_at": null,
+          "total": "50.01",
+          "voided_at": null,
+          "will_auto_issue": true
+        },
+        "headers": {},
+        "status": 200
+      },
+      "request": {
+        "account": "synthetic",
+        "headers": {},
+        "method": "GET",
+        "target": "/invoices/{{invoice}}"
+      }
+    },
+    {
+      "offset_seconds": 259200,
+      "reply": {
+        "body": {
+          "amount_due": "50.01",
+          "auto_collection": {
+            "enabled": false,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": "a",
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": null,
+          "discounts": [],
+          "due_date": "2026-03-01T00:00:00Z",
+          "eligible_to_issue_at": null,
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": "https://invoice.invalid/hosted_38a0ce411bf0f18575ee52a4",
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": "https://invoice.invalid/pdf_5cdc5419256854183a88671f",
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": "2026-03-01T00:00:00Z",
+          "line_items": [
+            {
+              "adjusted_subtotal": "50.01",
+              "adjustments": [],
+              "amount": "50.01",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Service",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Service"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Service",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "50.01"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "50.01",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": "2026-03-04T00:00:00Z",
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": "2026-03-02T00:00:00Z",
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "paid",
+          "subscription": null,
+          "subtotal": "50.01",
+          "sync_failed_at": null,
+          "total": "50.01",
+          "voided_at": null,
+          "will_auto_issue": true
+        },
+        "headers": {
+          "idempotency-key": "bank-49"
+        },
+        "status": 200
+      },
+      "request": {
+        "account": "synthetic",
+        "body": {
+          "external_id": "bank",
+          "payment_received_date": "2026-03-02"
+        },
+        "headers": {
+          "idempotency-key": "bank-49"
+        },
+        "method": "POST",
+        "target": "/invoices/{{invoice}}/mark_paid"
+      }
+    },
+    {
+      "offset_seconds": 259200,
+      "reply": {
+        "body": {
+          "amount_due": "50.01",
+          "auto_collection": {
+            "enabled": false,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": "a",
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": null,
+          "discounts": [],
+          "due_date": "2026-03-01T00:00:00Z",
+          "eligible_to_issue_at": null,
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": "https://invoice.invalid/hosted_38a0ce411bf0f18575ee52a4",
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": "https://invoice.invalid/pdf_5cdc5419256854183a88671f",
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": "2026-03-01T00:00:00Z",
+          "line_items": [
+            {
+              "adjusted_subtotal": "50.01",
+              "adjustments": [],
+              "amount": "50.01",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Service",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Service"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Service",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "50.01"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "50.01",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": "2026-03-04T00:00:00Z",
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": "2026-03-02T00:00:00Z",
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "paid",
+          "subscription": null,
+          "subtotal": "50.01",
+          "sync_failed_at": null,
+          "total": "50.01",
+          "voided_at": null,
+          "will_auto_issue": true
+        },
+        "headers": {},
+        "status": 200
+      },
+      "request": {
+        "account": "synthetic",
+        "headers": {},
+        "method": "GET",
+        "target": "/invoices/{{invoice}}"
+      }
+    },
+    {
+      "offset_seconds": 259201,
+      "reply": {
+        "body": {
+          "amount_due": "50.01",
+          "auto_collection": {
+            "enabled": false,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": "a",
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": null,
+          "discounts": [],
+          "due_date": "2026-03-01T00:00:00Z",
+          "eligible_to_issue_at": null,
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": "https://invoice.invalid/hosted_38a0ce411bf0f18575ee52a4",
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": "https://invoice.invalid/pdf_5cdc5419256854183a88671f",
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": "2026-03-01T00:00:00Z",
+          "line_items": [
+            {
+              "adjusted_subtotal": "50.01",
+              "adjustments": [],
+              "amount": "50.01",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Service",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Service"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Service",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "50.01"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "50.01",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": "2026-03-04T00:00:00Z",
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": "2026-03-02T00:00:00Z",
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "paid",
+          "subscription": null,
+          "subtotal": "50.01",
+          "sync_failed_at": null,
+          "total": "50.01",
+          "voided_at": null,
+          "will_auto_issue": true
+        },
+        "headers": {
+          "idempotency-key": "bank-49",
+          "idempotent-replayed": "true"
+        },
+        "status": 200
+      },
+      "request": {
+        "account": "synthetic",
+        "body": {
+          "external_id": "bank",
+          "payment_received_date": "2026-03-02"
+        },
+        "headers": {
+          "idempotency-key": "bank-49"
+        },
+        "method": "POST",
+        "target": "/invoices/{{invoice}}/mark_paid"
+      }
+    },
+    {
+      "offset_seconds": 259201,
+      "reply": {
+        "body": {
+          "amount_due": "50.01",
+          "auto_collection": {
+            "enabled": false,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": "a",
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": null,
+          "discounts": [],
+          "due_date": "2026-03-01T00:00:00Z",
+          "eligible_to_issue_at": null,
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": "https://invoice.invalid/hosted_38a0ce411bf0f18575ee52a4",
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": "https://invoice.invalid/pdf_5cdc5419256854183a88671f",
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": "2026-03-01T00:00:00Z",
+          "line_items": [
+            {
+              "adjusted_subtotal": "50.01",
+              "adjustments": [],
+              "amount": "50.01",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Service",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Service"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Service",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "50.01"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "50.01",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": "2026-03-04T00:00:00Z",
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": "2026-03-02T00:00:00Z",
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "paid",
+          "subscription": null,
+          "subtotal": "50.01",
+          "sync_failed_at": null,
+          "total": "50.01",
+          "voided_at": null,
+          "will_auto_issue": true
+        },
+        "headers": {},
+        "status": 200
+      },
+      "request": {
+        "account": "synthetic",
+        "headers": {},
+        "method": "GET",
+        "target": "/invoices/{{invoice}}"
+      }
+    },
+    {
+      "offset_seconds": 259202,
+      "reply": {
+        "body": {
+          "detail": "Invalid payment or credit operation",
+          "status": 400,
+          "title": "Invalid payment or credit operation",
+          "type": "https://docs.withorb.com/reference/error-responses#400-constraint-violation"
+        },
+        "headers": {},
+        "status": 400
+      },
+      "request": {
+        "account": "synthetic",
+        "body": {
+          "external_id": "bank",
+          "payment_received_date": "2026-03-02"
+        },
+        "headers": {},
+        "method": "POST",
+        "target": "/invoices/{{invoice}}/mark_paid"
+      }
+    },
+    {
+      "offset_seconds": 259202,
+      "reply": {
+        "body": {
+          "amount_due": "50.01",
+          "auto_collection": {
+            "enabled": false,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": "a",
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": null,
+          "discounts": [],
+          "due_date": "2026-03-01T00:00:00Z",
+          "eligible_to_issue_at": null,
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": "https://invoice.invalid/hosted_38a0ce411bf0f18575ee52a4",
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": "https://invoice.invalid/pdf_5cdc5419256854183a88671f",
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": "2026-03-01T00:00:00Z",
+          "line_items": [
+            {
+              "adjusted_subtotal": "50.01",
+              "adjustments": [],
+              "amount": "50.01",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Service",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Service"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Service",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "50.01"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "50.01",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": "2026-03-04T00:00:00Z",
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": "2026-03-02T00:00:00Z",
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "paid",
+          "subscription": null,
+          "subtotal": "50.01",
+          "sync_failed_at": null,
+          "total": "50.01",
+          "voided_at": null,
+          "will_auto_issue": true
+        },
+        "headers": {},
+        "status": 200
+      },
+      "request": {
+        "account": "synthetic",
+        "headers": {},
+        "method": "GET",
+        "target": "/invoices/{{invoice}}"
+      }
+    },
+    {
+      "offset_seconds": 259203,
+      "reply": {
+        "body": {
+          "amount_due": "50.01",
+          "auto_collection": {
+            "enabled": false,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": "a",
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": null,
+          "discounts": [],
+          "due_date": "2026-03-01T00:00:00Z",
+          "eligible_to_issue_at": null,
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": "https://invoice.invalid/hosted_38a0ce411bf0f18575ee52a4",
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": "https://invoice.invalid/pdf_5cdc5419256854183a88671f",
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": "2026-03-01T00:00:00Z",
+          "line_items": [
+            {
+              "adjusted_subtotal": "50.01",
+              "adjustments": [],
+              "amount": "50.01",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Service",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Service"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Service",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "50.01"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "50.01",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": "2026-03-04T00:00:00Z",
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": "2026-03-02T00:00:00Z",
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "paid",
+          "subscription": null,
+          "subtotal": "50.01",
+          "sync_failed_at": null,
+          "total": "50.01",
+          "voided_at": null,
+          "will_auto_issue": true
+        },
+        "headers": {},
+        "status": 200
+      },
+      "request": {
+        "account": "synthetic",
+        "headers": {},
+        "method": "POST",
+        "target": "/invoices/{{invoice}}/regenerate_receipt_pdf"
+      }
+    },
+    {
+      "offset_seconds": 259203,
+      "reply": {
+        "body": {
+          "amount_due": "50.01",
+          "auto_collection": {
+            "enabled": false,
+            "next_attempt_at": null,
+            "num_attempts": 0,
+            "previously_attempted_at": null
+          },
+          "billing_address": null,
+          "billing_entity_id": "be_ebd755a3723f4ba07e4c3af1",
+          "created_at": "2026-03-01T00:00:00Z",
+          "credit_notes": [],
+          "currency": "USD",
+          "customer": {
+            "external_customer_id": "a",
+            "id": "{{customer}}"
+          },
+          "customer_balance_transactions": [],
+          "customer_tax_id": null,
+          "customer_tax_ids": [],
+          "discount": null,
+          "discounts": [],
+          "due_date": "2026-03-01T00:00:00Z",
+          "eligible_to_issue_at": null,
+          "hidden_line_item_count": 0,
+          "hosted_invoice_url": "https://invoice.invalid/hosted_38a0ce411bf0f18575ee52a4",
+          "id": "{{invoice}}",
+          "invoice_date": "2026-03-01T00:00:00Z",
+          "invoice_number": "TEST-000001",
+          "invoice_pdf": "https://invoice.invalid/pdf_5cdc5419256854183a88671f",
+          "invoice_source": "one_off",
+          "issue_failed_at": null,
+          "issued_at": "2026-03-01T00:00:00Z",
+          "line_items": [
+            {
+              "adjusted_subtotal": "50.01",
+              "adjustments": [],
+              "amount": "50.01",
+              "credits_applied": "0.00",
+              "end_date": "2026-04-01T00:00:00Z",
+              "filter": null,
+              "grouping": null,
+              "id": "manual_1d01ae9208e0704e1e20fd82",
+              "name": "Service",
+              "partially_invoiced_amount": "0.00",
+              "price": {
+                "billable_metric": null,
+                "billing_cycle_configuration": {
+                  "duration": 1,
+                  "duration_unit": "day"
+                },
+                "billing_mode": "in_advance",
+                "cadence": "one_time",
+                "composite_price_filters": null,
+                "conversion_rate": null,
+                "conversion_rate_config": null,
+                "created_at": "2026-03-01T00:00:00Z",
+                "credit_allocation": null,
+                "currency": "USD",
+                "discount": null,
+                "external_price_id": null,
+                "fixed_price_quantity": 1,
+                "id": "price_dbf75f09005d1f2bc1a92f00",
+                "invoice_grouping_key": null,
+                "invoicing_cycle_configuration": null,
+                "item": {
+                  "id": "{{item}}",
+                  "name": "Service"
+                },
+                "maximum": null,
+                "maximum_amount": null,
+                "metadata": {},
+                "minimum": null,
+                "minimum_amount": null,
+                "model_type": "unit",
+                "name": "Service",
+                "plan_phase_order": null,
+                "price_type": "fixed_price",
+                "replaces_price_id": null,
+                "unit_config": {
+                  "unit_amount": "50.01"
+                }
+              },
+              "quantity": 1,
+              "start_date": "2026-03-01T00:00:00Z",
+              "sub_line_items": [],
+              "subtotal": "50.01",
+              "tax_amounts": [],
+              "usage_customer_ids": null
+            }
+          ],
+          "maximum": null,
+          "maximum_amount": null,
+          "memo": null,
+          "metadata": {},
+          "minimum": null,
+          "minimum_amount": null,
+          "paid_at": "2026-03-04T00:00:00Z",
+          "payment_attempts": [],
+          "payment_failed_at": null,
+          "payment_received_at": "2026-03-02T00:00:00Z",
+          "payment_started_at": null,
+          "scheduled_issue_at": null,
+          "service_period_end": "2026-04-01T00:00:00Z",
+          "service_period_start": "2026-03-01T00:00:00Z",
+          "shipping_address": null,
+          "status": "paid",
+          "subscription": null,
+          "subtotal": "50.01",
+          "sync_failed_at": null,
+          "total": "50.01",
+          "voided_at": null,
+          "will_auto_issue": true
+        },
+        "headers": {},
+        "status": 200
+      },
+      "request": {
+        "account": "synthetic",
+        "headers": {},
+        "method": "GET",
+        "target": "/invoices/{{invoice}}"
+      }
+    }
+  ],
+  "retries": 0,
+  "source": "synthetic"
+}

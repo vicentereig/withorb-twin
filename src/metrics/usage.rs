@@ -33,12 +33,15 @@ fn utc(text: &str) -> Result<Instant> {
 }
 
 // Private fixture intervals use the same eligibility rules as live schedules.
-fn timeline(input: &Input, state: &State, id: &str) -> Result<Option<UsageTimeline>> {
+fn timeline(
+    providers: &BTreeMap<String, Value>,
+    state: &State,
+    id: &str,
+) -> Result<Option<UsageTimeline>> {
     if let Some(terms) = subscriptions::usage(state, id)? {
         return Ok(Some(terms));
     }
-    let Some(seed) = input
-        .providers
+    let Some(seed) = providers
         .get("metrics")
         .and_then(|p| p["timelines"].get(id))
     else {
@@ -98,7 +101,7 @@ fn timeline(input: &Input, state: &State, id: &str) -> Result<Option<UsageTimeli
 }
 
 pub(super) fn handle(input: &Input, state: &mut State) -> Result<Reply> {
-    let Some(terms) = timeline(input, state, &input.params["subscription_id"])? else {
+    let Some(terms) = timeline(input.providers, state, &input.params["subscription_id"])? else {
         return Ok(problem(404, "resource-not-found", "Subscription not found"));
     };
     if let Some(age) = input.headers.get("orb-cache-max-age-seconds")
@@ -452,4 +455,54 @@ fn project(
         }
     }
     Ok(data)
+}
+
+// Same default cumulative selection, windows and quantity as GET /usage.
+// A failed expression is unknown and must never be shown as zero.
+pub(crate) fn current_meters(
+    state: &State,
+    providers: &BTreeMap<String, Value>,
+    id: &str,
+    events: &[&Value],
+) -> Result<Vec<Value>> {
+    let Some(terms) = timeline(providers, state, id)? else {
+        return Ok(vec![]);
+    };
+    let Some((start, end)) = terms.current_period else {
+        return Ok(vec![]);
+    };
+    let mut rows = vec![];
+    for &event in events {
+        if let Some(c) = events::customer(state, event) {
+            let row = Row::new(event, c["id"].as_str().context("customer")?.into())?;
+            if (start..end).contains(&row.at) {
+                rows.push(row);
+            }
+        }
+    }
+    let ids: BTreeSet<_> = terms
+        .prices
+        .iter()
+        .filter(|p| p.start < end && p.end.is_none_or(|t| t > start))
+        .filter_map(|p| p.price["billable_metric"]["id"].as_str())
+        .collect();
+    let mut projected = vec![];
+    for metric in ids {
+        let selection = Selection {
+            metric: Some(metric),
+            group: None,
+            dims: &[],
+            require_match: false,
+        };
+        let qty = partitions(state, providers, &terms, &rows, (start, end), selection)
+            .and_then(|m| quantity(m.get(metric).context("metric")?, &rows, &None, (start, end)))
+            .ok()
+            .map(|d| d.normalize().to_string());
+        let def = super::definition(state, providers, metric).unwrap_or(&Value::Null);
+        projected.push(json!({"type":"meter","id":format!("{id}/{metric}"),"metric_id":metric,
+            "customer_id":terms.owner,"subscription_id":id,"name":def["name"],
+            "quantity":qty,"confirmed":qty.is_some(),"unit":def["item"]["name"].as_str().unwrap_or("units"),
+            "period_start":start,"period_end":end}));
+    }
+    Ok(projected)
 }

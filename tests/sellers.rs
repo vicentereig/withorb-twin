@@ -1,6 +1,9 @@
 //! Synthetic account and customer gateway fixtures. All public operations
 //! go through Hyper, the pinned validators and the SQLite dispatcher.
 #[allow(dead_code)]
+#[path = "ledger/server.rs"]
+mod billing;
+#[allow(dead_code)]
 mod common;
 #[allow(dead_code)]
 #[path = "common/control.rs"]
@@ -11,8 +14,10 @@ mod server;
 
 use common::{KEY, Options};
 use orb_twin::customers::{gateways, portal};
+use orb_twin::{http, runtime};
 use serde_json::{Value, json};
 use server::{Server, path, problem};
+include!(concat!(env!("OUT_DIR"), "/routes.rs"));
 
 const E: &str = "/account/billing_entities";
 const G: &str = "/account/payment_gateway_connections";
@@ -102,22 +107,33 @@ fn seller_permissions_versions_alias_replacement_and_restoration() {
                 ..Default::default()
             },
         )
-        .status
     };
-    assert_eq!(writer("GET", E, None), 200);
-    assert_eq!(writer("GET", G, None), 403);
-    assert_eq!(writer("POST", E, Some(seller())), 403);
+    let forbidden = |reply: common::Reply| {
+        assert_eq!(reply.status, 403);
+        assert_eq!(reply.body["status"], 403);
+        assert_eq!(reply.body["type"], "about:blank");
+    };
+    let initial_page = get(&s, E);
+    let allowed = writer("GET", E, None);
+    assert_eq!(allowed.status, 200);
+    assert_eq!(allowed.body, initial_page);
+    forbidden(writer("GET", G, None));
+    forbidden(writer("POST", E, Some(seller())));
+    assert_eq!(get(&s, E), initial_page);
     let row = post(&s, E, seller());
+    let created_page = get(&s, E);
     let by_id = format!("{E}/{}", id(&row));
     assert_eq!(get(&s, EX), row);
     assert_eq!(row["tax_registrations"][0]["applies_to"], Value::Null);
-    assert_eq!(writer("PUT", EX, Some(json!({"name":"forbidden"}))), 403);
-    assert_eq!(writer("POST", &format!("{by_id}/archive"), None), 403);
+    forbidden(writer("PUT", EX, Some(json!({"name":"forbidden"}))));
+    forbidden(writer("POST", &format!("{by_id}/archive"), None));
+    assert_eq!(get(&s, E), created_page);
     problem(
         s.send("POST", E, seller(), &[]),
         400,
         "duplicate-resource-creation",
     );
+    assert_eq!(get(&s, E), created_page);
     let history = versions(&s, &row);
     assert_eq!(history.len(), 1);
     let memo = call(
@@ -162,9 +178,9 @@ fn seller_permissions_versions_alias_replacement_and_restoration() {
         get(&s, &format!("{E}?status=active"))["data"],
         json!([initial])
     );
-    assert_eq!(writer("POST", &format!("{EX}/unarchive"), None), 403);
+    forbidden(writer("POST", &format!("{EX}/unarchive"), None));
     problem(
-        s.edit(EX, json!({"name":"blocked"})),
+        s.send("PUT", EX, json!({"name":"blocked"}), &[]),
         400,
         "constraint-violation",
     );
@@ -175,6 +191,7 @@ fn seller_permissions_versions_alias_replacement_and_restoration() {
         400,
         "constraint-violation",
     );
+    assert!(get(&s, CX)["billing_entity_id"].is_null());
     assert_eq!(get(&s, &by_id), archived);
     assert_eq!(action(&s, &format!("{by_id}/unarchive")), edited);
     assert_eq!(action(&s, &format!("{EX}/unarchive")), edited);
@@ -182,7 +199,8 @@ fn seller_permissions_versions_alias_replacement_and_restoration() {
     assert_eq!(s.events()[3]["type"], "billing_entity.archived");
     assert_eq!(s.events().len(), 5);
     assert_eq!(s.edit(&path(&c), assign).status, 200);
-    assert_eq!(s.edit(EX, json!({"name":"restored"})).status, 200);
+    let restored = call(&s, "PUT", EX, json!({"name":"restored"}), 200);
+    assert_eq!(get(&s, &by_id), restored);
     assert_eq!(versions(&s, &row).len(), 3);
 }
 
@@ -210,6 +228,33 @@ fn busy_connection_rolls_back_rename_removals_history_and_customer_mappings() {
         &other_maps,
         json!({CONN:busy,"provider_customer_id":"standby"}),
     );
+    // This customer's standby survives. Removing the cleared default must
+    // not opt them back into collection when that standby takes over.
+    let opted_out = path(&s.create(json!({})));
+    let retained = format!("{opted_out}/{MAP}");
+    post(
+        &s,
+        &retained,
+        json!({CONN:busy,"provider_customer_id":"first"}),
+    );
+    post(
+        &s,
+        &retained,
+        json!({CONN:links[1][CONN],"provider_customer_id":"next"}),
+    );
+    assert_eq!(
+        s.edit(&opted_out, json!({"auto_collection":false})).status,
+        200
+    );
+    call(
+        &s,
+        "PUT",
+        &format!("{retained}/{busy}"),
+        json!({"provider_customer_id":null}),
+        200,
+    );
+    let before = get(&s, &opted_out);
+    assert!(before["payment_provider_id"].is_null());
     let histories = versions(&s, &original);
     let events = s.events();
     let gateways = get(&s, G);
@@ -220,11 +265,16 @@ fn busy_connection_rolls_back_rename_removals_history_and_customer_mappings() {
             .resources
             .insert(format!("gateway.busy.{busy}"), json!(true));
     });
-    problem(s.edit(&url, patch.clone()), 400, "constraint-violation");
+    problem(
+        s.send("PUT", &url, patch.clone(), &[]),
+        400,
+        "constraint-violation",
+    );
     assert_eq!(get(&s, &url), original);
     assert_eq!(get(&s, G), gateways);
     assert_eq!(get(&s, &maps)[MAP], json!([mapped]));
     assert_eq!(get(&s, &path(&c))["payment_provider_id"], "existing");
+    assert!(get(&s, &opted_out) == before);
     assert_eq!(versions(&s, &original), histories);
     assert_eq!(s.events(), events);
     s.seed(|state| {
@@ -236,7 +286,10 @@ fn busy_connection_rolls_back_rename_removals_history_and_customer_mappings() {
     assert_eq!(updated[MAP].as_array().unwrap().len(), 1);
     assert_eq!(get(&s, &maps)[MAP], json!([]));
     assert_eq!(get(&s, &other_maps)[MAP], json!([]));
-    assert_eq!(get(&s, &path(&unlinked)), unlinked);
+    assert!(get(&s, &path(&unlinked)) == unlinked);
+    let after = get(&s, &opted_out);
+    assert_eq!(after["payment_provider_id"], "next");
+    assert_eq!(after["auto_collection"], false);
     assert!(get(&s, &path(&c))["payment_provider_id"].is_null());
     problem(s.get(&format!("{G}/{busy}")), 404, "resource-not-found");
     assert_eq!(get(&s, G)["data"][0]["is_default"], true);
@@ -247,14 +300,125 @@ fn busy_connection_rolls_back_rename_removals_history_and_customer_mappings() {
     );
 }
 
+// SELLERS-04. Exercise the guard through the payment simulator, independently
+// of the injected busy flag. A connection can have multiple attempts in flight.
+#[test]
+fn seller_disconnect_waits_for_the_last_processing_invoice() {
+    let s = billing::Server::configured(
+        None,
+        json!({"providers":{
+            "payments":{"outcomes":{"pm_a":["processing"]}},
+            "stripe":{"methods":{"acct_a":{"cus_a":[{"external_payment_method_id":"pm_a",
+                "payment_method_type":"card","default":true}]}}}
+        }}),
+    );
+    let c = s.customer("buyer");
+    let maps = format!("{c}/{MAP}");
+    let original = s.get(E)["data"][0].clone();
+    let seller_url = format!("{E}/{}", id(&original));
+    let busy = original[DEFAULT].as_str().unwrap();
+    let gateways = s.get(G);
+    let keep = gateways["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["external_account_id"] == "acct_b")
+        .unwrap();
+    s.post(&maps, json!({CONN:busy,"provider_customer_id":"cus_a"}));
+    let mut standby = s.post(
+        &maps,
+        json!({CONN:keep["id"],"provider_customer_id":"cus_b"}),
+    );
+    let mappings = s.get(&maps);
+    s.call("PUT", &c, json!({"auto_collection":false}), &[], 200);
+    s.call(
+        "POST",
+        &format!("{c}/sync_payment_methods_from_gateway"),
+        Value::Null,
+        &[],
+        204,
+    );
+    let before = s.get(&c);
+    assert_eq!(
+        before["default_payment_method"]["external_payment_method_id"],
+        "pm_a"
+    );
+    let item = s.post("/items", json!({"name":"Seats"}));
+    let pending = ["2.00", "3.00"].map(|amount| {
+        let doc = s.post("/invoices", json!({"external_customer_id":"buyer","currency":"USD",
+            "invoice_date":"2026-03-01","will_auto_issue":true,"net_terms":0,"auto_collection":false,
+            "line_items":[{"item_id":item["id"],"name":"Seats","quantity":1,"start_date":"2026-03-01",
+                "end_date":"2026-04-01","model_type":"unit","unit_config":{"unit_amount":amount}}]}));
+        let url = format!("/invoices/{}", id(&doc));
+        s.call("POST", &format!("{url}/pay"), Value::Null, &[], 200);
+        let issued = s.get(&url);
+        assert_eq!(issued["status"], "issued");
+        assert_eq!(issued["amount_due"], amount);
+        (url, issued)
+    });
+    let edit = json!({"legal_name":"Replacement",MAP:[link(keep)]});
+    for (url, issued) in &pending {
+        problem(
+            s.call("PUT", &seller_url, edit.clone(), &[], 400),
+            400,
+            "constraint-violation",
+        );
+        assert_eq!(s.get(&seller_url), original);
+        assert_eq!(s.get(G), gateways);
+        assert_eq!(s.get(&maps), mappings);
+        assert!(s.get(&c) == before);
+        assert!(s.get(url) == *issued);
+        let tx = &issued["payment_attempts"][0]["payment_provider_id"];
+        let result = s.control(json!({"op":"payment","action":{"kind":"settlement",
+            "transaction":tx,"received":"2026-03-01T00:00:00Z","success":true}}));
+        assert_eq!(result["applied"], true);
+        assert_eq!(s.get(url)["status"], "paid");
+    }
+    let updated = s.call("PUT", &seller_url, edit, &[], 200).body;
+    assert_eq!(updated["legal_name"], "Replacement");
+    assert_eq!(updated[DEFAULT], keep["id"]);
+    assert_eq!(s.get(&seller_url), updated);
+    problem(
+        s.call("GET", &format!("{G}/{busy}"), Value::Null, &[], 404),
+        404,
+        "resource-not-found",
+    );
+    standby["is_default"] = json!(true);
+    assert_eq!(s.get(&maps)[MAP], json!([standby]));
+    let after = s.get(&c);
+    assert_eq!(after["payment_provider_id"], "cus_b");
+    assert_eq!(after["auto_collection"], false);
+    assert!(after["default_payment_method"].is_null());
+    for (url, _) in pending {
+        assert_eq!(s.get(&url)["status"], "paid");
+    }
+}
+
 #[test]
 fn seller_validation_filters_cursor_and_connection_reuse() {
     let s = Server::start();
+    let initial = get(&s, E);
+    // The setup guide calls address optional. The pinned POST schema requires it.
+    problem(
+        s.send("POST", E, json!({"name":"A","legal_name":"Alpha"}), &[]),
+        400,
+        "request-validation-errors",
+    );
+    assert_eq!(get(&s, E), initial);
     let mut body = seller();
     body["tax_registrations"] = json!(vec![json!({"code":"DE VAT","value":"X"}); 51]);
-    call(&s, "POST", E, body.clone(), 400);
+    problem(
+        s.send("POST", E, body.clone(), &[]),
+        400,
+        "request-validation-errors",
+    );
+    assert_eq!(get(&s, E), initial);
     body["tax_registrations"].as_array_mut().unwrap().pop();
     let row = post(&s, E, body);
+    assert_eq!(
+        get(&s, EX)["tax_registrations"].as_array().unwrap().len(),
+        50
+    );
     let stripes = stripes(&s);
     assert_eq!(stripes.len(), 3);
     let (a, b) = (&stripes[0], &stripes[1]);
@@ -267,7 +431,12 @@ fn seller_validation_filters_cursor_and_connection_reuse() {
         json!({MAP:[link(a)],DEFAULT:b["id"]}),
         json!({MAP:[{CONN:a["id"],"payment_provider_type":"adyen"}]}),
     ] {
-        call(&s, "PUT", EX, patch, 400);
+        problem(
+            s.send("PUT", EX, patch, &[]),
+            400,
+            "request-validation-errors",
+        );
+        assert_eq!(get(&s, EX), row);
     }
     call(
         &s,
@@ -307,8 +476,18 @@ fn seller_validation_filters_cursor_and_connection_reuse() {
         format!("{G}?billing_entity_id={}&provider_type=stripe", id(&row)),
     ] {
         let page = get(&s, &format!("{url}&limit=1"));
+        assert_eq!(page["pagination_metadata"]["has_more"], true);
         let cursor = page["pagination_metadata"]["next_cursor"].as_str().unwrap();
         let last = get(&s, &format!("{url}&cursor={cursor}"));
+        for result in [&page, &last] {
+            let rows = result["data"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            if url.starts_with(G) {
+                assert_eq!(rows[0]["billing_entity_id"], row["id"]);
+                assert_eq!(rows[0]["provider_type"], "stripe");
+                assert_eq!(get(&s, &format!("{G}/{}", id(&rows[0]))), rows[0]);
+            }
+        }
         assert_ne!(page["data"][0]["id"], last["data"][0]["id"]);
         assert_eq!(
             last["pagination_metadata"],
@@ -375,16 +554,19 @@ fn oldest_mapping_wins_after_alias_delete_without_crossing_sellers() {
     assert_eq!(s.edit(CX, json!({"auto_collection":false})).status, 200);
     let newest = id(order[2]);
     let target = format!("{by_id}/{newest}");
+    let before = get(&s, &by_id);
     problem(
         s.send("POST", &alias, json!({CONN:newest,"is_default":true}), &[]),
         400,
         "duplicate-resource-creation",
     );
     problem(
-        s.edit(&target, json!({"is_default":false})),
+        s.send("PUT", &target, json!({"is_default":false}), &[]),
         400,
         "request-validation-errors",
     );
+    assert_eq!(get(&s, &alias), before);
+    assert_eq!(get(&s, CX)["payment_provider_id"], "cus0");
     let promoted = call(&s, "PUT", &target, json!({"is_default":true}), 200);
     assert_eq!(promoted["provider_customer_id"], "cus2");
     assert_eq!(get(&s, &path(&c))["payment_provider_id"], "cus2");
@@ -399,17 +581,7 @@ fn oldest_mapping_wins_after_alias_delete_without_crossing_sellers() {
         json!([])
     );
     let delete = format!("{alias}/{newest}");
-    s.seed(|state| {
-        state.resources.insert(
-            "customer.subscription.active".into(),
-            json!({"customer":{"id":c["id"]},"status":"active"}),
-        );
-        state.resources.insert(
-            "customer.invoice.open".into(),
-            json!({"customer":{"id":c["id"]},"status":"issued"}),
-        );
-    });
-    assert_eq!(s.delete(&delete).body, promoted);
+    assert_eq!(call(&s, "DELETE", &delete, Value::Null, 200), promoted);
     problem(s.delete(&delete), 404, "resource-not-found");
     assert_eq!(get(&s, &other_query)[MAP], json!([other]));
     let rows = get(&s, &format!("{alias}?billing_entity_id={}", id(&main)));
@@ -430,8 +602,14 @@ fn oldest_mapping_wins_after_alias_delete_without_crossing_sellers() {
     assert!(cleared["provider_customer_id"].is_null());
     assert_eq!(cleared["is_default"], true);
     assert!(get(&s, CX)["payment_provider_id"].is_null());
-    for item in &order[..2] {
+    for (n, item) in order[..2].iter().enumerate() {
         assert_eq!(s.delete(&format!("{by_id}/{}", id(item))).status, 200);
+        let current = get(&s, CX);
+        assert_eq!(current["auto_collection"], false);
+        assert_eq!(
+            current["payment_provider_id"],
+            if n == 0 { json!("cus1") } else { Value::Null }
+        );
     }
     assert_eq!(get(&s, &by_id)[MAP], json!([other]));
     s.seed(|state| {
@@ -469,7 +647,7 @@ fn collection_starts_on_first_effective_mapping_and_respects_opt_out() {
         let url = format!("{maps}/{}", id(target));
         let preview = s.send("PUT", &url, patch.clone(), &[("Dry-Run", "True")]);
         assert_eq!(preview.status, 200);
-        assert_eq!(get(&s, &path(&c)), c);
+        assert!(get(&s, &path(&c)) == c);
         call(&s, "PUT", &url, patch.clone(), 200);
         assert_eq!(get(&s, &path(&c))["auto_collection"], true);
         assert_eq!(
@@ -521,12 +699,30 @@ fn stripe_fixture_sync_reuses_owned_methods_and_respects_gateway_identity() {
     let a = default(&s)[DEFAULT].as_str().unwrap().to_owned();
     post(&s, &map, json!({CONN:a,"provider_customer_id":"cus_a"}));
     assert_eq!(get(&s, CX)["auto_collection"], true);
-    call(&s, "POST", &by_id, Value::Null, 204);
+    let sync_key = [("Idempotency-Key", "sync-once")];
+    let sync_once = || {
+        let (status, headers, bytes) = common::request_bytes(
+            &s.base,
+            &by_id,
+            Options {
+                method: "POST",
+                headers: &sync_key,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(status, 204);
+        assert!(bytes.is_empty());
+        headers
+    };
+    assert!(!sync_once().contains_key("idempotent-replayed"));
     assert_eq!(get(&s, CX)["auto_collection"], true);
     let method = get(&s, CX)["default_payment_method"].clone();
     assert_eq!(method["customer_id"], c["id"]);
     assert_eq!(method["external_payment_method_id"], "card_a");
     assert_eq!(method["default"], true);
+    assert_eq!(sync_once()["idempotent-replayed"], "true");
+    assert_eq!(get(&s, CX)["default_payment_method"], method);
     assert_eq!(s.edit(CX, json!({"auto_collection":false})).status, 200);
     call(&s, "POST", &alias, Value::Null, 204);
     assert_eq!(get(&s, CX)["auto_collection"], false);
@@ -537,6 +733,7 @@ fn stripe_fixture_sync_reuses_owned_methods_and_respects_gateway_identity() {
         400,
         "constraint-violation",
     );
+    assert!(get(&s, &path(&legacy))["default_payment_method"].is_null());
     call(
         &s,
         "POST",
@@ -580,7 +777,13 @@ fn stripe_fixture_sync_reuses_owned_methods_and_respects_gateway_identity() {
         json!({"is_default":true,"provider_customer_id":"missing"}),
         200,
     );
-    call(&s, "POST", &by_id, Value::Null, 400);
+    let before = get(&s, CX);
+    problem(
+        s.send("POST", &by_id, Value::Null, &[]),
+        400,
+        "constraint-violation",
+    );
+    assert!(get(&s, CX) == before);
 }
 
 fn check_links(s: &Server, c: &Value, active: &[&Value], invalid: &[&Value]) {
@@ -603,7 +806,7 @@ fn preview_links_stay_invalid_when_the_next_write_reuses_the_allocation() {
     let initial = s.send(
         "POST",
         "/customers",
-        server::body(json!({"external_customer_id":"preview"})),
+        server::body(json!({"external_customer_id":"c/%2F+?"})),
         &headers,
     );
     assert_eq!(initial.status, 201);
@@ -661,7 +864,13 @@ fn sessions_survive_rotation_restart_and_replay_until_revoked_or_expired() {
     let alias = format!("{CX}/portal_sessions");
     let mint = json!({"invalidate_existing":false,"expires_in_minutes":180});
     let (one, two) = std::thread::scope(|scope| {
-        let one = scope.spawn(|| post(&s, &by_id, mint.clone()));
+        let one = scope.spawn(|| {
+            post(
+                &s,
+                &by_id,
+                json!({"invalidate_existing":false,"expires_in_minutes":1}),
+            )
+        });
         let two = post(&s, &alias, mint.clone());
         (one.join().unwrap(), two)
     });
@@ -669,17 +878,27 @@ fn sessions_survive_rotation_restart_and_replay_until_revoked_or_expired() {
     let permanent = &c["portal_url"];
     assert_eq!(one["customer_id"], c["id"]);
     assert!(one["url"] != two["url"]);
-    assert_eq!(one["expires_at"], "2026-03-01T03:00:00Z");
+    assert_eq!(one["expires_at"], "2026-03-01T00:01:00Z");
+    assert_eq!(two["expires_at"], "2026-03-01T03:00:00Z");
     check_links(
         &s,
         &c,
         &[permanent, &one["url"], &two["url"]],
         &[&separate["url"]],
     );
-    let rotated = action(&s, &format!("{CX}/reset_portal_url"));
-    let new = &rotated["portal_url"];
+    let reset = |s: &Server| {
+        s.send(
+            "POST",
+            &format!("{CX}/reset_portal_url"),
+            Value::Null,
+            &[("Idempotency-Key", "rotate")],
+        )
+    };
+    let rotated = reset(&s);
+    assert_eq!(rotated.status, 200);
+    let new = &rotated.body["portal_url"];
     assert!(new != permanent);
-    assert!(get(&s, &path(&c)) == rotated);
+    assert!(get(&s, &path(&c)) == rotated.body);
     drop(s);
     let s = open();
     for minutes in [0, 181] {
@@ -688,6 +907,7 @@ fn sessions_survive_rotation_restart_and_replay_until_revoked_or_expired() {
             400,
             "request-validation-errors",
         );
+        check_links(&s, &c, &[new, &one["url"], &two["url"]], &[permanent]);
     }
     let dry = s.send("POST", &alias, json!({}), &[("Dry-Run", "True")]);
     assert_eq!(dry.status, 201);
@@ -700,6 +920,9 @@ fn sessions_survive_rotation_restart_and_replay_until_revoked_or_expired() {
     let headers = [("Idempotency-Key", "session-key")];
     let last = s.send("POST", &alias, json!({}), &headers);
     assert_eq!(last.status, 201);
+    assert!(!id(&last.body).is_empty());
+    assert_eq!(last.body["customer_id"], c["id"]);
+    assert_eq!(last.body["created_at"], "2026-03-01T00:00:00Z");
     assert_eq!(last.body["expires_at"], "2026-03-01T01:00:00Z");
     let url = &last.body["url"];
     check_links(&s, &c, &[url, new], &[permanent, &one["url"], &two["url"]]);
@@ -713,6 +936,10 @@ fn sessions_survive_rotation_restart_and_replay_until_revoked_or_expired() {
     assert!(replay.body == last.body);
     let next = action(&s, &format!("{}/reset_portal_url", path(&c)));
     let final_link = &next["portal_url"];
+    let old_reset = reset(&s);
+    assert_eq!(old_reset.headers["idempotent-replayed"], "true");
+    assert!(old_reset.body == rotated.body);
+    assert!(get(&s, CX) == next);
     check_links(&s, &c, &[url, final_link, &short["url"]], &[new]);
     s.control(json!({"op":"advance","to":"2026-03-01T00:01:00Z"}));
     check_links(&s, &c, &[url, final_link], &[&short["url"]]);
@@ -726,6 +953,8 @@ fn sessions_survive_rotation_restart_and_replay_until_revoked_or_expired() {
         &[&separate["url"], &other["portal_url"]],
         &[final_link],
     );
+    s.control(json!({"op":"advance","to":"2026-03-01T03:00:00Z"}));
+    check_links(&s, &other, &[&other["portal_url"]], &[&separate["url"]]);
     assert!(
         !s.control(json!({"op":"inspect"}))
             .to_string()
@@ -757,6 +986,7 @@ fn sessions_only_and_cross_account_access() {
         "constraint-violation",
     );
     let session = post(&s, &format!("{CX}/portal_sessions"), json!({}));
+    assert!(get(&s, CX)["portal_url"].is_null());
     check_links(&s, &c, &[&session["url"]], &[]);
     let other = Server::new(None, "other", "test", json!({}));
     let other_c = customer(&other);
@@ -826,4 +1056,317 @@ fn seller_replay_and_dry_run_preserve_issued_version_across_restart() {
     assert_eq!(history[1]["tax_registrations"], json!([]));
     assert_eq!(s.events().len(), 3);
     s.seed(|state| assert_eq!(state.resources["customer.invoice.frozen"], invoice));
+}
+
+// Full router, including the production invoice and subscription handlers.
+fn seller_plan(s: &billing::Server, entity: &Value) -> Value {
+    let item = s.post("/items", json!({"name":"Seats"}));
+    s.post(
+        "/plans",
+        json!({"name":"Seats","currency":"USD","billing_entity_id":entity,
+        "prices":[{"price":{"item_id":item["id"],"name":"Seat","cadence":"monthly",
+        "model_type":"unit","unit_config":{"unit_amount":"0.335"},
+        "fixed_price_quantity":3,"billed_in_advance":true}}]}),
+    )
+}
+
+#[test]
+fn seller_precedence_uses_live_plan_and_customer_defaults_and_pins_existing_subscriptions() {
+    let s = billing::Server::open(None);
+    let account = s.get(E)["data"][0]["id"].clone();
+    let entity = |name: &str| {
+        s.post(
+            E,
+            json!({"name":name,"legal_name":name,
+        "address":{"country":"DE"},"external_billing_entity_id":name}),
+        )["id"]
+            .clone()
+    };
+    let explicit = entity("explicit");
+    let customer = entity("customer");
+    let plan = entity("plan");
+    let p = seller_plan(&s, &plan);
+    let plan_url = format!("/plans/{}", id(&p));
+    assert_eq!(s.get(&plan_url)["billing_entity_id"], plan);
+    let c = s.customer("buyer");
+    let cx = "/customers/external_customer_id/buyer";
+    let assign = |url: &str, expected: &Value| {
+        let edited = s.call("PUT", url, json!({"billing_entity_id":expected}), &[], 200);
+        assert_eq!(edited.body["billing_entity_id"], *expected);
+        assert_eq!(s.get(url)["billing_entity_id"], *expected);
+    };
+    assign(cx, &customer);
+    let base = json!({"customer_id":s.get(&c)["id"],"plan_id":p["id"]});
+    let mut chosen = base.clone();
+    chosen["external_billing_entity_id"] = json!("explicit");
+    let mut conflict = chosen.clone();
+    conflict["billing_entity_id"] = plan.clone();
+    // Simultaneous selectors have no documented precedence.
+    problem(
+        s.call("POST", "/subscriptions", conflict, &[], 400),
+        400,
+        "request-validation-errors",
+    );
+    assert_eq!(s.get("/subscriptions")["data"], json!([]));
+    let subscribe = |body: Value, expected: &Value| {
+        let sub = s.post("/subscriptions", body);
+        let path = format!("/subscriptions/{}", id(&sub));
+        assert_eq!(sub["billing_entity_id"], *expected);
+        assert_eq!(s.get(&path)["billing_entity_id"], *expected);
+        path
+    };
+    let a = subscribe(chosen, &explicit);
+    let b = subscribe(base.clone(), &customer);
+    assign(&c, &Value::Null);
+    assert!(s.get(cx)["billing_entity_id"].is_null());
+    let d = subscribe(base.clone(), &plan);
+    assign(&plan_url, &Value::Null);
+    let e = subscribe(base, &account);
+    assign(&plan_url, &explicit);
+    s.call(
+        "POST",
+        &format!("{E}/{}/archive", plan.as_str().unwrap()),
+        Value::Null,
+        &[],
+        200,
+    );
+    problem(
+        s.call(
+            "PUT",
+            &plan_url,
+            json!({"billing_entity_id":plan}),
+            &[],
+            400,
+        ),
+        400,
+        "request-validation-errors",
+    );
+    assert_eq!(s.get(&plan_url)["billing_entity_id"], explicit);
+    problem(
+        s.call("PUT", &a, json!({"billing_entity_id":account}), &[], 400),
+        400,
+        "request-validation-errors",
+    );
+    for (url, expected) in [(a, explicit), (b, customer), (d, plan), (e, account)] {
+        assert_eq!(s.get(&url)["billing_entity_id"], expected);
+    }
+}
+
+#[test]
+fn removing_a_mapping_keeps_an_active_subscription_and_unpaid_invoice() {
+    let s = billing::Server::open(None);
+    let c = s.customer("buyer");
+    let alias = "/customers/external_customer_id/buyer";
+    let maps = format!("{c}/{MAP}");
+    let connection = s.get(E)["data"][0][DEFAULT].clone();
+    let key = [("Idempotency-Key", "map-once")];
+    let create = || {
+        s.call(
+            "POST",
+            &maps,
+            json!({CONN:connection,"provider_customer_id":"cus_a","is_default":false}),
+            &key,
+            201,
+        )
+    };
+    let mapping = create().body;
+    assert_eq!(mapping["is_default"], true);
+    let who = s.get(alias)["id"].clone();
+    assert_eq!(s.get(&maps), json!({"customer_id":who,MAP:[mapping]}));
+    s.call("PUT", alias, json!({"auto_collection":false}), &[], 200);
+    let p = seller_plan(&s, &Value::Null);
+    let sub = s.post(
+        "/subscriptions",
+        json!({"customer_id":who,"plan_id":p["id"]}),
+    );
+    let sub_url = format!("/subscriptions/{}", id(&sub));
+    let doc = s.get(&format!("/invoices?subscription_id={}", id(&sub)))["data"][0].clone();
+    let invoice_url = format!("/invoices/{}", id(&doc));
+    assert_eq!(doc["amount_due"], "1.01");
+    assert_eq!(doc["currency"], "USD");
+    assert_eq!(doc["status"], "issued");
+    assert_eq!(s.get(&sub_url)["status"], "active");
+    let removed = s.call(
+        "DELETE",
+        &format!("{alias}/{MAP}/{}", connection.as_str().unwrap()),
+        Value::Null,
+        &[],
+        200,
+    );
+    assert_eq!(removed.body, mapping);
+    assert_eq!(s.get(&maps)[MAP], json!([]));
+    let replay = create();
+    assert_eq!(replay.headers["idempotent-replayed"], "true");
+    assert_eq!(replay.body, mapping);
+    assert_eq!(s.get(&maps)[MAP], json!([]));
+    let read = s.get(&c);
+    assert_eq!(read["auto_collection"], false);
+    assert!(read["payment_provider_id"].is_null());
+    assert_eq!(s.get(&sub_url)["status"], "active");
+    assert!(s.get(&invoice_url) == doc);
+}
+
+#[test]
+fn invoice_sellers_follow_drafts_and_refresh_only_on_pdf_regeneration() {
+    let s = billing::Server::configured(
+        None,
+        json!({"providers":{"invoices":{"default_invoice_memo":"Account"}}}),
+    );
+    let c = s.customer("buyer");
+    let seller = s.post(E, seller());
+    let item = s.post("/items", json!({"name":"Seats"}));
+    let body = json!({"customer_id":s.get(&c)["id"],"currency":"USD","billing_entity_id":seller["id"],
+        "invoice_date":"2026-03-01","net_terms":30,
+        "line_items":[{"item_id":item["id"],"name":"Seats","quantity":3,"start_date":"2026-03-01",
+        "end_date":"2026-04-01","model_type":"unit","unit_config":{"unit_amount":"0.335"}}]});
+    let draft = s.post("/invoices", body.clone());
+    let path = format!("/invoices/{}", id(&draft));
+    assert_eq!(draft["memo"], "Local");
+    assert_eq!(draft["status"], "draft");
+    assert!(s.get(&path) == draft);
+    let mut custom = body.clone();
+    custom["memo"] = json!("Override");
+    let fixed = s.post("/invoices", custom);
+    let mut auto = body;
+    auto["will_auto_issue"] = json!(true);
+    let issued = s.post("/invoices", auto);
+    let frozen = format!("/invoices/{}", id(&issued));
+    assert_eq!(issued["status"], "issued");
+    assert_eq!(issued["amount_due"], "1.01");
+    assert_eq!(issued["memo"], "Local");
+    let renamed = s
+        .call(
+            "PUT",
+            EX,
+            json!({"legal_name":"Beta","invoice_settings":{"memo":null}}),
+            &[],
+            200,
+        )
+        .body;
+    assert_eq!(s.get(EX), renamed);
+    assert!(s.get(&frozen) == issued);
+    assert_eq!(s.get(&path)["memo"], "Account");
+    assert_eq!(
+        s.get(&format!("/invoices/{}", id(&fixed)))["memo"],
+        "Override"
+    );
+    problem(
+        s.call(
+            "POST",
+            &format!("{path}/regenerate_invoice_pdf"),
+            Value::Null,
+            &[],
+            400,
+        ),
+        400,
+        "constraint-violation",
+    );
+    assert!(s.get(&path)["invoice_pdf"].is_null());
+    let second = s
+        .call("POST", &format!("{path}/issue"), Value::Null, &[], 200)
+        .body;
+    assert_eq!(second["memo"], "Account");
+    assert!(s.get(&path) == second);
+    let private = |key: &str, doc: &Value| {
+        s.runtime()
+            .read(|state| {
+                Ok(state
+                    .resources
+                    .get(&format!("invoice.{key}.{}", id(doc)))
+                    .cloned()
+                    .unwrap_or_default())
+            })
+            .unwrap()
+    };
+    assert_eq!(private("seller", &second), renamed);
+    assert_eq!(private("seller", &issued), seller);
+    let regen = |headers: &[(&str, &str)]| {
+        s.call(
+            "POST",
+            &format!("{frozen}/regenerate_invoice_pdf"),
+            Value::Null,
+            headers,
+            200,
+        )
+    };
+    regen(&[("Dry-Run", "True")]);
+    assert!(s.get(&frozen) == issued);
+    assert!(private("pdfs", &issued).is_null());
+    let key = [("Idempotency-Key", "render")];
+    let rendered = regen(&key).body;
+    assert!(issued["invoice_pdf"] != rendered["invoice_pdf"]);
+    assert!(s.get(&frozen) == rendered);
+    assert_eq!(rendered["amount_due"], "1.01");
+    assert_eq!(rendered["billing_entity_id"], seller["id"]);
+    s.call("PUT", EX, json!({"legal_name":"Gamma"}), &[], 200);
+    let replay = regen(&key);
+    assert_eq!(replay.headers["idempotent-replayed"], "true");
+    assert!(replay.body == rendered);
+    assert!(s.get(&frozen) == rendered);
+    assert!(private("pdfs", &issued) == json!([issued["invoice_pdf"]]));
+    assert_eq!(private("seller", &issued), seller);
+    let history = private("rendered_sellers", &issued);
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["seller"], renamed);
+    assert_eq!(history[0]["memo"], "Account");
+    assert!(history[0]["pdf"] == rendered["invoice_pdf"]);
+    assert_eq!(private("original", &issued)["memo"], "Local");
+    let next = regen(&[]).body;
+    let history = private("rendered_sellers", &issued);
+    assert!(private("pdfs", &issued) == json!([issued["invoice_pdf"], rendered["invoice_pdf"]]));
+    assert_eq!(history[0]["seller"], renamed);
+    assert_eq!(history[1]["seller"]["legal_name"], "Gamma");
+    assert!(history[1]["pdf"] == next["invoice_pdf"]);
+    assert!(s.get(&frozen) == next);
+}
+
+#[test]
+fn subscription_invoice_inherits_seller_memo_until_issue_unless_overridden() {
+    let s = billing::Server::configured(
+        None,
+        json!({"providers":{"invoices":{"default_invoice_memo":"Account"}}}),
+    );
+    let c = s.customer("buyer");
+    let seller = s.post(E, seller());
+    let p = seller_plan(&s, &seller["id"]);
+    let draft = |memo: Value| {
+        let sub = s.post(
+            "/subscriptions",
+            json!({"customer_id":s.get(&c)["id"],
+            "plan_id":p["id"],"auto_issuance":false,"default_invoice_memo":memo}),
+        );
+        let rows = s.get(&format!(
+            "/invoices?status=draft&subscription_id={}",
+            id(&sub)
+        ));
+        let doc = &rows["data"][0];
+        assert_eq!(doc["billing_entity_id"], seller["id"]);
+        format!("/invoices/{}", id(doc))
+    };
+    let inherited = draft(Value::Null);
+    let fixed = draft(json!("Contract"));
+    assert_eq!(s.get(&inherited)["memo"], "Local");
+    assert_eq!(s.get(&fixed)["memo"], "Contract");
+    s.call(
+        "PUT",
+        EX,
+        json!({"invoice_settings":{"memo":null}}),
+        &[],
+        200,
+    );
+    assert_eq!(s.get(&inherited)["memo"], "Account");
+    assert_eq!(s.get(&fixed)["memo"], "Contract");
+    let issued = s
+        .call("POST", &format!("{inherited}/issue"), Value::Null, &[], 200)
+        .body;
+    assert_eq!(issued["amount_due"], "1.01");
+    s.call(
+        "PUT",
+        EX,
+        json!({"invoice_settings":{"memo":"Updated"}}),
+        &[],
+        200,
+    );
+    assert!(s.get(&inherited) == issued);
+    assert_eq!(s.get(&fixed)["memo"], "Contract");
 }

@@ -71,13 +71,22 @@ fn first_alias_assignment_checks_issued_usage_only() {
             &path(&c),
             json!({"external_customer_id":alias,"name":"changed"}),
         );
-        assert_eq!(result.status, expected, "{result:?}");
         if expected == 400 {
+            problem(result, 400, "constraint-violation");
             assert_eq!(s.get(&path(&c)).body, c);
+            problem(
+                s.get(&format!("/customers/external_customer_id/{alias}")),
+                404,
+                "resource-not-found",
+            );
             assert_eq!(
                 s.create(json!({"external_customer_id":alias}))["external_customer_id"],
                 alias
             );
+        } else {
+            assert_eq!(result.status, expected, "{result:?}");
+            assert_eq!(result.body["external_customer_id"], alias);
+            assert_eq!(result.body["name"], "changed");
         }
     }
 }

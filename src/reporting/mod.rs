@@ -102,10 +102,7 @@ fn record_revision(
     }
     line.schedule(invoice_basis.as_ref())?;
     if let Some(old) = book.revisions.iter().rev().find(|r| r.line.id == line.id) {
-        ensure!(
-            old.line.currency == line.currency && old.line.dimensions == line.dimensions,
-            "line identity changed"
-        );
+        ensure!(line.same_identity(&old.line), "line identity changed");
     }
     book.revisions.push(Revision {
         source,

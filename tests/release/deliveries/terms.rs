@@ -54,9 +54,13 @@ fn deliveries_catalog() {
                 json!({"version":2,"add_prices":[fee(&item,"Support")]}),
             );
             assert_eq!(added["prices"].as_array().unwrap().len(), 2);
+            assert_eq!(added["version"], 2);
             let version = s.event("plan.version_created");
-            assert_eq!(version["plan"]["id"], id(&base));
-            assert_eq!(version["properties"]["plan_version_number"], 2);
+            assert_eq!(version["plan"], project(&edited, "PlanMinified"));
+            assert_eq!(
+                version["properties"]["plan_version_number"],
+                added["version"]
+            );
             assert_eq!(s.get(&plan)["version"], 1);
             let promoted = s.post(&format!("{plan}/set_default_version"), json!({"version":2}));
             assert_eq!(promoted["prices"], added["prices"]);
@@ -82,7 +86,11 @@ fn deliveries_catalog() {
                 event["properties"]["previous_attributes"]["metadata"],
                 price["metadata"]
             );
-            assert_eq!(s.get(&plan)["version"], 2);
+            let current = s.get(&plan);
+            assert_eq!(current["version"], 2);
+            assert_eq!(current["name"], "Team");
+            assert_eq!(current["prices"][0], event["price"]);
+            assert_eq!(current["prices"][1], added["prices"][1]);
         },
     )
 }

@@ -1,6 +1,7 @@
 //! Small synthetic runs fit in a single versioned SQLite row. A checkpoint
 //! copies that row, so new domains cannot accidentally omit part of a restore.
 mod control;
+pub(crate) mod live;
 mod reservation;
 mod scheduler;
 pub(crate) use scheduler::Outcome;
@@ -61,7 +62,7 @@ struct Settings {
     providers: BTreeMap<String, Value>,
 }
 
-#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Scope {
     run: String,
@@ -160,6 +161,7 @@ impl Run {
 #[derive(Clone)]
 pub struct Runtime {
     pub(crate) costs: Arc<crate::costs::Cache>,
+    live: Arc<live::Hub>,
     db: Arc<Mutex<Connection>>,
     run: Arc<Run>,
     reservations: Arc<reservation::Reservations>,
@@ -167,13 +169,15 @@ pub struct Runtime {
 
 impl Runtime {
     fn initialize(db: Arc<Mutex<Connection>>, run: Run) -> Result<Self> {
+        let run = Arc::new(run);
         let runtime = Self {
+            live: Arc::new(live::Hub::new(run.clone())?),
             costs: Arc::default(),
             reservations: Arc::default(),
             db,
-            run: Arc::new(run),
+            run,
         };
-        runtime.write(|tx| {
+        runtime.write_observed(|tx, batch| {
             let run = &runtime.run;
             tx.execute(
                 "INSERT INTO twin_v1(scope, label, fingerprint, state) VALUES (?1, '', ?2, ?3)
@@ -184,7 +188,8 @@ impl Runtime {
                     serde_json::to_vec(&State::new(run.anchor, &run.fingerprint))?
                 ],
             )?;
-            runtime.load(tx, "")?;
+            let initial = runtime.load(tx, "")?;
+            batch.replace(&initial, serde_json::to_vec(&initial)?);
             Ok(())
         })?;
         Ok(runtime)
@@ -255,18 +260,28 @@ impl Runtime {
         self.transaction(|s| {
             s.resources
                 .insert(format!("http.revoked.{hash}"), Value::Bool(true));
+            s.journal.revoked.insert(hash);
             Ok(())
         })
     }
 
     fn write<T>(&self, f: impl FnOnce(&mut rusqlite::Transaction<'_>) -> Result<T>) -> Result<T> {
+        self.write_observed(|tx, _| f(tx))
+    }
+
+    fn write_observed<T>(
+        &self,
+        f: impl FnOnce(&mut rusqlite::Transaction<'_>, &mut live::Batch) -> Result<T>,
+    ) -> Result<T> {
+        let mut batch = live::Batch::default();
         let mut db = self
             .db
             .lock()
             .map_err(|_| anyhow::anyhow!("Store unavailable"))?;
         let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = f(&mut tx)?;
+        let result = f(&mut tx, &mut batch)?;
         tx.commit()?;
+        self.live.publish(batch);
         Ok(result)
     }
 
@@ -281,18 +296,15 @@ impl Runtime {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
-    fn save(&self, db: &Connection, state: &State) -> Result<()> {
+    fn save(&self, db: &Connection, state: &State) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(state)?;
         ensure!(
             db.execute(
                 "UPDATE twin_v1 SET state=?1 WHERE scope=?2 AND label='' AND fingerprint=?3",
-                params![
-                    serde_json::to_vec(state)?,
-                    self.run.key,
-                    self.run.fingerprint
-                ],
+                params![&bytes, self.run.key, self.run.fingerprint],
             )? == 1
         );
-        Ok(())
+        Ok(bytes)
     }
 
     /// Synchronous transaction. Errors discard every state change, including IDs.
@@ -306,12 +318,30 @@ impl Runtime {
         &self,
         f: impl FnOnce(&mut State) -> Result<(T, bool)>,
     ) -> Result<T> {
-        self.write(|tx| {
+        self.transaction_observed(f, |_, _| None)
+    }
+
+    pub(crate) fn observe_request(&self, request: Value) {
+        let mut batch = live::Batch::default();
+        batch.request(request);
+        self.live.publish(batch);
+    }
+
+    pub(crate) fn transaction_observed<T>(
+        &self,
+        f: impl FnOnce(&mut State) -> Result<(T, bool)>,
+        observation: impl FnOnce(&T, &State) -> Option<Value>,
+    ) -> Result<T> {
+        self.write_observed(|tx, batch| {
             let mut state = self.load(tx, "")?;
             let (result, commit) =
                 crate::payments::tax::with_funding_settings(&mut state, self.providers(), f)?;
             if commit {
-                self.save(tx, &state)?;
+                batch.bytes = Some(self.save(tx, &state)?);
+                batch.journal = std::mem::take(&mut state.journal);
+            }
+            if let Some(request) = observation(&result, &state) {
+                batch.request(request);
             }
             Ok(result)
         })
@@ -341,21 +371,25 @@ impl Runtime {
 
     fn restore(&self, label: &str) -> Result<()> {
         ensure!(valid_name(label));
-        self.write(|tx| {
+        self.write_observed(|tx, batch| {
             self.costs.clear();
-            self.save(tx, &self.load(tx, label)?)
+            let state = self.load(tx, label)?;
+            batch.replace(&state, self.save(tx, &state)?);
+            Ok(())
         })
     }
 
     fn reset(&self, revision: &str) -> Result<()> {
         ensure!(revision == self.run.fixture["revision"]);
-        self.write(|tx| {
+        self.write_observed(|tx, batch| {
             tx.execute(
                 "DELETE FROM twin_v1 WHERE scope=?1 AND label<>''",
                 [&self.run.key],
             )?;
             self.costs.clear();
-            self.save(tx, &State::new(self.run.anchor, &self.run.fingerprint))
+            let state = State::new(self.run.anchor, &self.run.fingerprint);
+            batch.replace(&state, self.save(tx, &state)?);
+            Ok(())
         })
     }
 }

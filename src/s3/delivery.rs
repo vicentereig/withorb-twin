@@ -72,6 +72,7 @@ impl Message {
                 .context("Missing object")?,
         )?;
         let Ok(rows) = f.parse(&key, &bytes) else {
+            state.journal.file(400, 0, 0);
             self.failure(state, f, &key, None, "parse")?;
             return Ok(None);
         };
@@ -87,7 +88,11 @@ impl Message {
                     - TimeDelta::nanoseconds(now.timestamp_subsec_nanos().into());
                 return Ok(Some(next));
             }
-            for (offset, reason) in sync.ingest_rows(runtime, state, rows.by_ref().take(count))? {
+            let failed = sync.ingest_rows(runtime, state, rows.by_ref().take(count))?;
+            if !failed.is_empty() {
+                state.journal.file(400, 0, 0);
+            }
+            for (offset, reason) in failed {
                 self.failure(state, f, &key, Some(offset), reason)?;
             }
             self.offset += count;
@@ -118,7 +123,12 @@ impl SyncConfig {
             }
         }
         let accept = |state: &mut State, batch: &[Value]| -> Result<bool> {
+            let before = events::sequence(state);
             let status = self.ingest.accept(runtime, state, batch)?.status;
+            let added = (events::sequence(state) - before) as usize;
+            if status == 200 {
+                state.journal.file(status, added, batch.len() - added);
+            }
             ensure!(
                 matches!(status, 200 | 400),
                 "Unexpected file ingestion status"

@@ -232,18 +232,47 @@ fn rejected_token_before_first_due_date_survives_restart() {
     let purchase = s.entry(&c,json!({"entry_type":"increment","amount":10,"per_unit_cost_basis":"0.20",
         "invoice_settings":{"require_successful_payment":true,"net_terms":3,"auto_collection":true}}));
     let p = path(&purchase["created_invoices"][0]);
-    assert!(s.get(&p)["auto_collection"]["next_attempt_at"].is_string());
+    let issued = s.get(&p);
+    assert_eq!(issued["due_date"], "2026-03-03T00:00:00Z");
+    assert_eq!(
+        issued["auto_collection"]["next_attempt_at"],
+        issued["due_date"]
+    );
+    assert_eq!(issued["payment_attempts"], json!([]));
+    s.control(json!({"op":"checkpoint","label":"before_token"}));
     let failed = ok(
         &s,
         &format!("{p}/pay"),
         json!({"shared_payment_token_id":"rejected"}),
     );
     assert!(failed["auto_collection"]["next_attempt_at"].is_null());
+    assert_eq!(s.get(&p), failed);
     drop(s);
     let s = Server::configured(Some(&db), cfg);
     advance(&s, "2026-03-15T00:00:00Z");
     assert_eq!(s.get(&p), failed);
     assert_eq!(s.balance(&c)["pending_payment_balance"], 10);
+    assert_eq!(dispatches(&s, Kind::Charge), 1);
+
+    // Control branch with the same synced card, without the token failure.
+    s.control(json!({"op":"restore","label":"before_token"}));
+    advance(&s, "2026-03-02T23:59:59Z");
+    assert_eq!(s.get(&p), issued);
+    assert_eq!(dispatches(&s, Kind::Charge), 0);
+    advance(&s, "2026-03-03T00:00:00Z");
+    let declined = s.get(&p);
+    assert_eq!(
+        declined["payment_attempts"][0]["created_at"],
+        issued["due_date"]
+    );
+    assert_eq!(
+        declined["auto_collection"]["next_attempt_at"],
+        "2026-03-04T00:00:00Z"
+    );
+    advance(&s, "2026-03-04T00:00:00Z");
+    assert_eq!(s.get(&p)["status"], "paid");
+    assert_eq!(s.balance(&c)["balance"], 10);
+    assert_eq!(dispatches(&s, Kind::Charge), 2);
 }
 
 #[test]

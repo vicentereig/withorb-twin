@@ -4,6 +4,22 @@ fn action(s: &Server, body: Value) -> Value {
     s.control(json!({"op":"payment","action":body}))
 }
 
+// Expanded webhook payloads frozen by the same transaction as the attempt.
+fn callbacks(s: &Server, event: &str) -> Vec<Value> {
+    s.runtime()
+        .read(|st| {
+            Ok(json!(st)["outbox"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|row| row["payload"]["expanded"].as_str())
+                .map(|wire| serde_json::from_str::<Value>(wire).unwrap())
+                .filter(|body| body["type"] == event)
+                .collect())
+        })
+        .unwrap()
+}
+
 #[test]
 fn asynchronous_success_locks_collection_and_accepts_one_terminal_callback() {
     let dir = tempfile::tempdir().unwrap();
@@ -31,16 +47,22 @@ fn asynchronous_success_locks_collection_and_accepts_one_terminal_callback() {
         t["route"]["connection"].as_str().unwrap()
     );
     assert_eq!(private(&s, &busy), true);
-    for op in ["pay", "void", "mark_paid"] {
-        s.call(
-            "POST",
-            &format!("{p}/{op}"),
-            json!({"payment_received_date":"2026-03-01"}),
-            &[],
-            400,
-        );
-    }
-    s.call("POST", "/credit_notes", note(&issued, "1"), &[], 400);
+    assert_eq!(issued["payment_attempts"][0]["succeeded"], false);
+    assert!(issued["payment_attempts"][0]["receipt_pdf"].is_null());
+    let processing = callbacks(&s, "invoice.payment_processing");
+    assert_eq!(processing.len(), 1);
+    assert_eq!(processing[0]["properties"]["payment_provider_id"], *tx);
+    assert_eq!(processing[0]["invoice"], issued);
+    rejected(&s, &format!("{p}/pay"), Value::Null, &issued);
+    rejected(&s, &format!("{p}/void"), Value::Null, &issued);
+    rejected(
+        &s,
+        &format!("{p}/mark_paid"),
+        json!({"payment_received_date":"2026-03-01"}),
+        &issued,
+    );
+    rejected(&s, "/credit_notes", note(&issued, "1"), &issued);
+    assert_eq!(s.get("/credit_notes")["data"], json!([]));
     drop(s);
     let s = Server::configured(Some(&db), settings);
     advance(&s, "2026-03-04T00:00:00Z");
@@ -55,10 +77,25 @@ fn asynchronous_success_locks_collection_and_accepts_one_terminal_callback() {
     assert_eq!(paid["paid_at"], "2026-03-04T00:00:00Z");
     assert_eq!(paid["payment_received_at"], "2026-03-02T00:00:00Z");
     assert_eq!(paid["payment_attempts"][0]["succeeded"], true);
+    assert!(paid["payment_attempts"][0]["receipt_pdf"].is_string());
+    assert_eq!(
+        paid["payment_attempts"][0]["id"],
+        issued["payment_attempts"][0]["id"]
+    );
     assert!(private(&s, &busy).is_null());
     assert_eq!(result(false)["applied"], false);
+    assert_eq!(paid, s.get(&p));
     assert_eq!(result(true)["applied"], false);
     assert_eq!(paid, s.get(&p));
+    let success = callbacks(&s, "invoice.payment_succeeded");
+    assert_eq!(success.len(), 1);
+    assert_eq!(success[0]["invoice"], paid);
+    assert_eq!(
+        success[0]["properties"]["payment_provider_transaction_id"],
+        *tx
+    );
+    assert!(callbacks(&s, "invoice.payment_failed").is_empty());
+    assert_eq!(dispatches(&s, Kind::Charge), 1);
 }
 
 #[test]
@@ -70,7 +107,7 @@ fn no_method_and_rejected_token_end_collection_without_fallback() {
         &c,
         json!({"payment_provider":"stripe_charge","payment_provider_id":"cus"}),
     );
-    let no_method = invoice(&s, "25", true);
+    let no_method = s.get(&path(&invoice(&s, "25", true)));
     s.call(
         "POST",
         &format!("{c}/sync_payment_methods_from_gateway"),
@@ -80,15 +117,26 @@ fn no_method_and_rejected_token_end_collection_without_fallback() {
     );
     let cfg = json!({"payment_providers":[{"provider_type":"stripe","default_shared_payment_token":"rejected"}]});
     put(&s, &c, json!({"payment_configuration":cfg}));
-    let refused = invoice(&s, "25", true);
-    advance(&s, "2026-03-12T00:00:00Z");
-    for inv in [&no_method, &refused] {
-        let doc = s.get(&path(inv));
+    let refused = s.get(&path(&invoice(&s, "25", true)));
+    // Both failures look alike publicly. The local transaction distinguishes
+    // a rejected token from an attempt without any eligible instrument.
+    for (doc, token) in [(&no_method, Value::Null), (&refused, json!("rejected"))] {
         assert_eq!(doc["status"], "issued");
         assert_eq!(doc["auto_collection"]["num_attempts"], 1);
         assert!(doc["auto_collection"]["next_attempt_at"].is_null());
-        assert!(private(&s, &format!("payments.schedule.{}", id(inv))).is_null());
+        assert!(private(&s, &format!("payments.schedule.{}", id(doc))).is_null());
+        let attempt = &doc["payment_attempts"][0];
+        assert_eq!(attempt["succeeded"], false);
+        let tx = attempt["payment_provider_id"].as_str().unwrap();
+        let record = private(&s, &format!("payments.transaction.{tx}"));
+        assert_eq!(record["status"], "failed");
+        assert_eq!(record["route"]["token"], token);
+        assert!(record["route"]["method"].is_null());
     }
+    advance(&s, "2026-03-12T00:00:00Z");
+    assert_eq!(s.get(&path(&no_method)), no_method);
+    assert_eq!(s.get(&path(&refused)), refused);
+    assert_eq!(dispatches(&s, Kind::Charge), 2);
     let one = invoice(&s, "20", false);
     let paid = ok(
         &s,
@@ -96,6 +144,10 @@ fn no_method_and_rejected_token_end_collection_without_fallback() {
         json!({"shared_payment_token_id":"once"}),
     );
     assert_eq!(paid["status"], "paid");
+    assert_eq!(s.get(&path(&one)), paid);
+    let success = callbacks(&s, "invoice.payment_succeeded");
+    assert_eq!(success.len(), 1);
+    assert_eq!(success[0]["properties"]["shared_payment_token_id"], "once");
     assert_eq!(
         private(&s, &format!("payments.application.{}", id(&paid)))["route"]["token"],
         "once"
@@ -137,6 +189,38 @@ fn independent_method_change_and_muted_slot_do_not_rebase_the_schedule() {
     let plan = private(&s, &format!("payments.schedule.{}", id(&doc)));
     assert_eq!(plan["dunning_steps"][0]["status"], "skipped");
     assert_eq!(plan["dunning_schedule"]["status"], "paid");
+    assert_eq!(dispatches(&s, Kind::Charge), 3);
+    assert_eq!(callbacks(&s, "invoice.dunning_schedule_created").len(), 1);
+    let legacy = callbacks(&s, "invoice.dunning_schedule_step_executed");
+    let steps = callbacks(&s, "invoice.automation_schedule_step_executed");
+    assert_eq!(legacy.len(), 2);
+    assert_eq!(steps.len(), 2);
+    for (index, step) in steps.iter().enumerate() {
+        let row = &legacy[index]["properties"]["dunning_step"];
+        assert_eq!(row["step_number"], index + 1);
+        assert_eq!(row["execution_time"], step["properties"]["executed_at"]);
+        assert_eq!(row["timestamp"], step["properties"]["scheduled_at"]);
+    }
+    let skipped = &steps[0]["properties"]["actions"][0];
+    assert_eq!(skipped["outcome"], "skipped");
+    assert!(skipped["payment_provider_transaction_id"].is_null());
+    let charge = &steps[1]["properties"]["actions"][0];
+    let newest = &paid["payment_attempts"][0];
+    assert_eq!(charge["outcome"], "succeeded");
+    assert_eq!(charge["amount_attempted"], "31.00");
+    assert_eq!(charge["payment_transaction_record_id"], newest["id"]);
+    assert_eq!(
+        charge["payment_provider_transaction_id"],
+        newest["payment_provider_id"]
+    );
+    let failed = callbacks(&s, "invoice.payment_failed");
+    assert_eq!(failed.len(), 2);
+    for (event, attempt) in failed.iter().zip([2, 1]) {
+        assert_eq!(
+            event["properties"]["payment_provider_transaction_id"],
+            paid["payment_attempts"][attempt]["payment_provider_id"]
+        );
+    }
 }
 
 #[test]
@@ -160,8 +244,14 @@ fn cash_is_reapplied_after_note_and_returned_once_after_void() {
     action(&s, json!({"kind":"void_adjustment","note":id(&n)}));
     assert_eq!(s.get(&p)["amount_due"], "5.00");
     assert!(s.get(&format!("/credit_notes/{}", id(&n)))["voided_at"].is_string());
-    ok(&s, &format!("{p}/void"), Value::Null);
+    let voided = ok(&s, &format!("{p}/void"), Value::Null);
+    assert_eq!(s.get(&p), voided);
     assert_eq!(s.get(&c)["balance"], "5.00");
+    let history = s.get(&format!("{c}/balance_transactions"));
+    assert_eq!(history["data"][0]["action"], "return_from_voiding");
+    assert_eq!(history["data"][0]["amount"], "5.00");
+    rejected(&s, &format!("{p}/void"), Value::Null, &voided);
+    assert_eq!(s.get(&format!("{c}/balance_transactions")), history);
     let second = invoice(&s, "10", false);
     s.post("/credit_notes", note(&second, "7"));
     assert_eq!(s.get(&path(&second))["status"], "paid");
@@ -175,14 +265,27 @@ fn rollover_below_but_not_at_configured_minimum() {
     let s = Server::configured(None, settings);
     let c = stripe(&s);
     let small = invoice(&s, "0.30", true);
+    assert_eq!(s.get(&path(&small)), small);
     assert_eq!(small["status"], "paid");
+    assert_eq!(small["payment_attempts"], json!([]));
+    assert_eq!(dispatches(&s, Kind::Charge), 0);
+    rejected(
+        &s,
+        &format!("{}/regenerate_receipt_pdf", path(&small)),
+        Value::Null,
+        &small,
+    );
     assert!(small["payment_received_at"].is_null());
     assert_eq!(
         small["customer_balance_transactions"][0]["action"],
         "small_invoice_carryover"
     );
     assert_eq!(s.get(&c)["balance"], "-0.30");
-    assert_eq!(invoice(&s, "1", false)["amount_due"], "1.30");
+    let next = s.get(&path(&invoice(&s, "1", true)));
+    assert_eq!(next["amount_due"], "1.30");
+    assert_eq!(next["status"], "paid");
+    assert_eq!(next["payment_attempts"][0]["amount"], "1.30");
+    assert_eq!(dispatches(&s, Kind::Charge), 1);
     assert_eq!(s.get(&c)["balance"], "0.00");
     let equal = invoice(&s, "0.50", true);
     assert_eq!(
@@ -287,9 +390,25 @@ fn external_invoice_and_tax_opt_out_skip_local_providers() {
     );
     let local = invoice(&s, "90", false);
     assert_eq!(local["status"], "issued");
+    assert_eq!(s.get(&path(&local)), local);
+    assert_eq!(local["line_items"][0]["tax_amounts"], json!([]));
     assert_eq!(
         private(&s, &format!("payments.tax.{}", id(&local)))["skip"],
         "disabled"
+    );
+    put(
+        &s,
+        &c,
+        json!({"tax_configuration":{"tax_provider":"stripe",
+        "tax_exempt":true,"automatic_tax_enabled":true}}),
+    );
+    let exempt = s.get(&path(&invoice(&s, "90", false)));
+    assert_eq!(exempt["status"], "issued");
+    assert_eq!(exempt["amount_due"], "90.00");
+    assert_eq!(exempt["line_items"][0]["tax_amounts"], json!([]));
+    assert_eq!(
+        private(&s, &format!("payments.tax.{}", id(&exempt)))["skip"],
+        "exempt"
     );
     put(
         &s,
@@ -309,12 +428,15 @@ fn external_invoice_and_tax_opt_out_skip_local_providers() {
         "external"
     );
     assert_eq!(external["amount_due"], "90.00");
+    assert_eq!(dispatches(&s, Kind::TaxCalculation), 0);
+    assert_eq!(dispatches(&s, Kind::TaxReport), 0);
     assert_eq!(s.get(&p)["payment_attempts"], json!([]));
-    s.call("POST", &format!("{p}/pay"), Value::Null, &[], 400);
+    rejected(&s, &format!("{p}/pay"), Value::Null, &external);
     s.control(json!({"op":"drain","limit":100}));
-    assert_eq!(s.get(&p)["status"], "synced");
-    s.call("POST", "/credit_notes", note(&external, "1"), &[], 400);
-    s.call("POST", &format!("{p}/void"), Value::Null, &[], 400);
+    let synced = s.get(&p);
+    assert_eq!(synced["status"], "synced");
+    rejected(&s, "/credit_notes", note(&external, "1"), &synced);
+    rejected(&s, &format!("{p}/void"), Value::Null, &synced);
     advance(&s, "2026-03-04T00:00:00Z");
     let paid = ok(
         &s,
@@ -324,7 +446,13 @@ fn external_invoice_and_tax_opt_out_skip_local_providers() {
     assert_eq!(paid["payment_received_at"], "2026-03-02T00:00:00Z");
     assert_eq!(paid["paid_at"], "2026-03-04T00:00:00Z");
     assert_eq!(paid["payment_attempts"], json!([]));
-    ok(&s, &format!("{p}/regenerate_receipt_pdf"), Value::Null);
+    assert_eq!(s.get(&p), paid);
+    assert_eq!(
+        ok(&s, &format!("{p}/regenerate_receipt_pdf"), Value::Null),
+        paid
+    );
+    assert_eq!(s.get(&p), paid);
+    assert_eq!(dispatches(&s, Kind::Charge), 0);
 }
 
 #[test]

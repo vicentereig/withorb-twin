@@ -5,6 +5,8 @@ mod common;
 #[allow(dead_code)]
 #[path = "common/control.rs"]
 mod control;
+#[path = "vcr/strict.rs"]
+mod strict;
 use common::{Options, Twin};
 use control::Client;
 use orb_twin::runtime::Instant;
@@ -45,6 +47,29 @@ fn get(t: &Twin, path: &str) -> Value {
 }
 fn post(t: &Twin, path: &str, body: Value) -> Value {
     call(t, "POST", path, body, 201)
+}
+// Error kinds follow spec/http.md. The exact strings are twin-only.
+fn invalid(error: Value, field: &str) {
+    assert_eq!(
+        error,
+        json!({
+            "status":400,"title":"Invalid request","detail":"Invalid request",
+            "type":"https://docs.withorb.com/reference/error-responses#400-request-validation-errors",
+            "validation_errors":[format!("Invalid or missing {field}")]
+        })
+    );
+}
+fn reject_transition(t: &Twin, path: &str, op: &str, expected: &Value) {
+    assert_eq!(&get(t, path), expected);
+    let error = call(t, "POST", &format!("{path}/{op}"), Value::Null, 400);
+    assert_eq!(
+        error,
+        json!({
+            "status":400,"title":"Invalid metric status transition","detail":"Invalid metric status transition",
+            "type":"https://docs.withorb.com/reference/error-responses#400-constraint-violation"
+        })
+    );
+    assert_eq!(&get(t, path), expected);
 }
 fn customer(t: &Twin, alias: &str) -> Value {
     post(
@@ -87,6 +112,40 @@ fn seed(sql: &str) -> Value {
 fn price(item: &Value, metric: &Value) -> Value {
     json!({"name":"Calls","currency":"USD","cadence":"monthly","item_id":item,"billable_metric_id":metric,"model_type":"unit","unit_config":{"unit_amount":"1"}})
 }
+fn reject_price(t: &Twin, body: &Value, field: &str) {
+    let before = get(t, "/prices");
+    invalid(call(t, "POST", "/prices", body.clone(), 400), field);
+    assert_eq!(get(t, "/prices"), before);
+}
+
+#[test]
+fn keyed_draft_create_conflict_and_replay() {
+    let tape = serde_json::from_str(include_str!("parity/39/create.json")).unwrap();
+    let create = json!({"account":"synthetic","method":"POST","target":"/metrics",
+        "headers":{"idempotency-key":"calls-create"},
+        "body":{"name":"Calls","description":null,"item_id":"{{item}}",
+            "sql":"SELECT COUNT(*) FROM events","status":"draft"}});
+    let mut conflicting = create.clone();
+    conflicting["body"]["status"] = json!("active");
+    let read =
+        |target: &str| json!({"account":"synthetic","method":"GET","target":target,"headers":{}});
+    let requests = [
+        (
+            0,
+            json!({"account":"synthetic","method":"POST","target":"/items","headers":{},"body":{"name":"Requests"}}),
+        ),
+        (1, create.clone()),
+        (1, read("/metrics/{{metric}}")),
+        (2, conflicting),
+        (2, read("/metrics/{{metric}}")),
+        (3, create),
+        (3, read("/metrics")),
+    ];
+    let replies = strict::replay("METRICS-01", &tape, &requests).unwrap();
+    assert_eq!(replies[1]["body"], replies[5]["body"]);
+    assert_eq!(replies[6]["body"]["data"], json!([replies[1]["body"]]));
+}
+
 #[test]
 fn draft_to_catalog_to_live_schedule_archive_restart_and_correct() {
     let dir = tempfile::tempdir().unwrap();
@@ -102,30 +161,42 @@ fn draft_to_catalog_to_live_schedule_archive_restart_and_correct() {
     );
     assert_eq!(draft["status"], "draft");
     let path = format!("/metrics/{}", draft["id"].as_str().unwrap());
-    let p = price(&item, &draft["id"]);
-    call(t, "POST", "/prices", p.clone(), 400);
-    call(t, "POST", &format!("{path}/archive"), Value::Null, 400);
-    let edit = call(
+    let mut p = price(&item, &draft["id"]);
+    p["unit_config"]["unit_amount"] = json!("0.125");
+    reject_price(t, &p, "billable_metric_id");
+    reject_transition(t, &path, "archive", &draft);
+    let partial = call(
         t,
         "PUT",
         &path,
-        json!({"sql":"SELECT SUM(units) FROM events WHERE event_name = 'calls'","metadata":{"remove":null},"description":"Test"}),
+        json!({"metadata":{"remove":null},"description":"Test"}),
         200,
     );
-    assert_eq!(edit["metadata"], json!({"key":"1"}));
+    assert_eq!(partial["metadata"], json!({"key":"1"}));
+    assert_eq!(get(t, &path), partial);
+    let sql = "SELECT SUM(units) FROM events WHERE event_name='calls'";
+    let edit = call(t, "PUT", &path, json!({"sql":sql,"metadata":null}), 200);
+    assert_eq!(edit["metadata"], json!({}));
+    assert_eq!(edit["name"], "Calls");
+    assert_eq!(edit["description"], "Test");
+    assert_eq!(edit["sql"], sql);
     assert_eq!(get(t, &path), edit);
     let active = call(t, "POST", &format!("{path}/publish"), Value::Null, 200);
     assert_eq!(active["status"], "active");
-    call(t, "POST", &format!("{path}/publish"), Value::Null, 400);
+    reject_transition(t, &path, "publish", &active);
+    // Isolate publication from the separate guard on a linked price.
+    for (field, body) in [
+        ("name", json!({"name":" "})),
+        (
+            "sql",
+            json!({"sql":"SELECT COUNT(*) FROM events","name":"wrong"}),
+        ),
+    ] {
+        assert_eq!(get(t, &path), active);
+        invalid(call(t, "PUT", &path, body, 400), field);
+        assert_eq!(get(t, &path), active);
+    }
     let old_price = post(t, "/prices", p.clone());
-    call(
-        t,
-        "PUT",
-        &path,
-        json!({"sql":"SELECT COUNT(*) FROM events","name":"wrong"}),
-        400,
-    );
-    assert_eq!(get(t, &path), active);
     ingest(t, json!([event("original", FIRST, 6)]));
     customer(t, "a");
     let plan = post(
@@ -143,18 +214,41 @@ fn draft_to_catalog_to_live_schedule_archive_restart_and_correct() {
     assert_eq!(series(&before), json!([6]));
     assert_eq!(before["data"][0]["view_mode"], "cumulative");
     assert_eq!(get(t, "/metrics?status=active")["data"], json!([active]));
-    call(t, "POST", &format!("{path}/archive"), Value::Null, 200);
-    call(t, "POST", &format!("{path}/archive"), Value::Null, 400);
-    call(t, "POST", "/prices", p.clone(), 400);
+    let upcoming = format!(
+        "/invoices/upcoming?subscription_id={}",
+        sub["id"].as_str().unwrap()
+    );
+    let check_bill = |t: &Twin| {
+        let bill = get(t, &upcoming);
+        assert_eq!(bill["currency"], "USD");
+        assert_eq!(bill["line_items"][0]["quantity"], 6);
+        assert_eq!(bill["total"], "0.75");
+    };
+    check_bill(t);
+    let archived = call(t, "POST", &format!("{path}/archive"), Value::Null, 200);
+    assert_eq!(archived["status"], "archived");
+    reject_transition(t, &path, "archive", &archived);
+    reject_price(t, &p, "billable_metric_id");
     assert_eq!(get(t, "/metrics?status=active")["data"], json!([]));
+    assert_eq!(
+        get(t, "/metrics?status=archived")["data"],
+        json!([archived])
+    );
     assert_eq!(get(t, "/metrics")["data"][0]["status"], "archived");
     assert_eq!(get(t, &usage), before);
+    check_bill(t);
     drop(c);
     let c = launch(Some(&db), json!({}));
     let t = &c.twin;
     assert_eq!(get(t, &usage), before);
-    call(t, "POST", &format!("{path}/unarchive"), Value::Null, 200);
-    call(t, "POST", &format!("{path}/unarchive"), Value::Null, 400);
+    check_bill(t);
+    assert_eq!(get(t, &path), archived);
+    assert_eq!(
+        call(t, "POST", &format!("{path}/unarchive"), Value::Null, 200),
+        active
+    );
+    reject_transition(t, &path, "unarchive", &active);
+    assert_eq!(get(t, "/metrics?status=active")["data"], json!([active]));
     let second = post(t, "/items", json!({"name":"Second"}))["id"].clone();
     let changed = call(
         t,
@@ -165,8 +259,13 @@ fn draft_to_catalog_to_live_schedule_archive_restart_and_correct() {
     );
     assert_eq!(changed["metadata"], json!({}));
     assert!(changed["description"].is_null());
-    call(t, "POST", "/prices", p, 400);
-    post(t, "/prices", price(&second, &draft["id"]));
+    assert_eq!(changed["item"]["id"], second);
+    assert_eq!(get(t, &path), changed);
+    reject_price(t, &p, "item_id");
+    let new_price = post(t, "/prices", price(&second, &draft["id"]));
+    assert_eq!(new_price["item"]["id"], second);
+    assert_eq!(get(t, &usage), before);
+    check_bill(t);
     assert_eq!(
         get(t, &format!("/prices/{}", old_price["id"].as_str().unwrap()))["item"]["id"],
         item
@@ -174,8 +273,14 @@ fn draft_to_catalog_to_live_schedule_archive_restart_and_correct() {
     let mut amendment = event("original", FIRST, 7);
     amendment.as_object_mut().unwrap().remove("idempotency_key");
     call(t, "PUT", "/events/original", amendment, 200);
+    check_cached(t, &usage, NOW, 7);
+    call(t, "PUT", "/events/original/deprecate", Value::Null, 200);
+    assert_eq!(series(&get(t, &usage)), json!([0]));
+}
+
+fn check_cached(t: &Twin, usage: &str, at: &str, quantity: i64) {
     let cached = t.call(
-        &usage,
+        usage,
         Options {
             headers: &[
                 ("Orb-Cache-Control", "cache"),
@@ -191,15 +296,20 @@ fn draft_to_catalog_to_live_schedule_archive_restart_and_correct() {
             .unwrap()
             .parse::<Instant>()
             .unwrap(),
-        NOW.parse::<Instant>().unwrap()
+        at.parse::<Instant>().unwrap()
     );
-    assert_eq!(series(&cached.body), json!([7]));
-    call(t, "PUT", "/events/original/deprecate", Value::Null, 200);
-    assert_eq!(series(&get(t, &usage)), json!([0]));
+    assert_eq!(series(&cached.body), json!([quantity]));
+    assert_eq!(get(t, usage), cached.body);
 }
 
-#[test]
-fn scoped_hourly_maxima_reverse_arrival_and_typed_binding() {
+fn invalid_usage(t: &Twin, path: &str) {
+    invalid(
+        call(t, "GET", path, Value::Null, 400),
+        "usage parameters or metric expression",
+    );
+}
+
+fn hourly_peaks() -> Value {
     let sql = "SELECT SUM(peak) * {{multiplier}} FROM (
       SELECT MAX(properties.units) AS peak FROM events
       WHERE event_name = {{kind}} GROUP BY cluster,HOUR_FLOOR_TIMESTAMP_MILLIS(timestamp_millis)
@@ -207,6 +317,12 @@ fn scoped_hourly_maxima_reverse_arrival_and_typed_binding() {
     let mut m = seed(sql);
     m["definitions"]["m"]["parameter_definitions"] =
         json!([{"name":"multiplier","default_value":1},{"name":"kind","default_value":"calls"}]);
+    m
+}
+
+#[test]
+fn scoped_hourly_maxima_reverse_arrival_and_typed_binding() {
+    let mut m = hourly_peaks();
     for (name, params) in [
         ("double", json!({"multiplier":2})),
         ("bad", json!({"multiplier":"2"})),
@@ -242,7 +358,7 @@ fn scoped_hourly_maxima_reverse_arrival_and_typed_binding() {
         );
     }
     for id in ["bad", "unknown"] {
-        assert_eq!(t.get(&format!("/subscriptions/{id}/usage")).status, 400);
+        invalid_usage(t, &format!("/subscriptions/{id}/usage"));
     }
     let end = "2026-03-07T10:00:00Z";
     assert_eq!(
@@ -253,6 +369,62 @@ fn scoped_hourly_maxima_reverse_arrival_and_typed_binding() {
         json!([5])
     );
     assert_eq!(series(&get(t, "/subscriptions/s/usage")), json!([9]));
+}
+
+#[test]
+fn live_cluster_peaks_preserve_the_last_valid_interval_override() {
+    // Seed only the definition missing from the public create schema.
+    let c = launch(None, json!({"definitions":hourly_peaks()["definitions"]}));
+    let t = &c.twin;
+    customer(t, "a");
+    let item = post(t, "/items", json!({"name":"Requests"}));
+    let metric = call(t, "PUT", "/metrics/m", json!({"item_id":item["id"]}), 200);
+    let plan = post(
+        t,
+        "/plans",
+        json!({"name":"Peaks","currency":"USD","prices":[{"price":price(&item["id"],&metric["id"])}]}),
+    );
+    let sub = post(
+        t,
+        "/subscriptions",
+        json!({"external_customer_id":"a","plan_id":plan["id"],"start_date":START}),
+    );
+    let path = format!("/subscriptions/{}", sub["id"].as_str().unwrap());
+    let usage = format!("{path}/usage");
+    let mut west = event("west", FIRST, 3);
+    west["properties"]["cluster"] = json!("west");
+    // Within a single hour, add the two cluster peaks max(2, 5) + 3.
+    ingest(
+        t,
+        json!([event("high", FIRST, 5), west, event("low", FIRST, 2)]),
+    );
+    check_cached(t, &usage, NOW, 8);
+    let edit = |params: Value, status| {
+        call(
+            t,
+            "POST",
+            &format!("{path}/price_intervals"),
+            json!({"edit":[{"price_interval_id":sub["price_intervals"][0]["id"],
+                "metric_parameter_overrides":params}]}),
+            status,
+        )
+    };
+    edit(json!({"multiplier":2}), 200);
+    let saved = get(t, &path);
+    assert_eq!(
+        saved["price_intervals"][0]["metric_parameter_overrides"],
+        json!({"multiplier":2})
+    );
+    check_cached(t, &usage, NOW, 16);
+    for bad in [json!({"multiplier":"2"}), json!({"rate":2})] {
+        invalid(edit(bad, 400), "billing");
+        assert_eq!(get(t, &path), saved);
+        assert_eq!(get(t, "/metrics/m"), metric);
+        check_cached(t, &usage, NOW, 16);
+    }
+    edit(Value::Null, 200);
+    assert!(get(t, &path)["price_intervals"][0]["metric_parameter_overrides"].is_null());
+    check_cached(t, &usage, NOW, 8);
 }
 
 #[test]
@@ -269,9 +441,15 @@ fn los_angeles_prefix_distinct_local_midnight_empty_and_clipped_windows() {
         json!([after, event("first", START, 1), event("second", SECOND, 1)]),
     );
     let base = format!("/subscriptions/s/usage?timeframe_start={START}&timeframe_end={END}");
-    assert_eq!(series(&get(t, &base)), json!([1]));
+    let default = get(t, &base);
+    assert_eq!(default["data"][0]["view_mode"], "cumulative");
+    assert_eq!(
+        default["data"][0]["usage"],
+        json!([{"timeframe_start":START,"timeframe_end":END,"quantity":1}])
+    );
     let daily = format!("{base}&granularity=day");
     let periodic = get(t, &format!("{daily}&view_mode=periodic"));
+    assert_eq!(periodic["data"][0]["view_mode"], "periodic");
     assert_eq!(series(&periodic), json!([1, 1, 0]));
     let windows = &periodic["data"][0]["usage"];
     let instant = |v: &Value| v.as_str().unwrap().parse::<Instant>().unwrap();
@@ -284,7 +462,10 @@ fn los_angeles_prefix_distinct_local_midnight_empty_and_clipped_windows() {
             .num_hours(),
         23
     );
-    assert_eq!(series(&get(t, &daily)), json!([1, 1, 1]));
+    let cumulative = get(t, &format!("{daily}&view_mode=cumulative"));
+    assert_eq!(cumulative["data"][0]["view_mode"], "cumulative");
+    assert_eq!(series(&cumulative), json!([1, 1, 1]));
+    assert_eq!(get(t, &daily), cumulative);
     assert_eq!(
         series(&get(
             t,
@@ -292,11 +473,7 @@ fn los_angeles_prefix_distinct_local_midnight_empty_and_clipped_windows() {
         )),
         json!([1, 1, 1])
     );
-    assert_eq!(
-        t.get(&format!("{daily}&billable_metric_id=m&group_by=user"))
-            .status,
-        400
-    );
+    invalid_usage(t, &format!("{daily}&billable_metric_id=m&group_by=user"));
     let clipped = get(
         t,
         &format!(
@@ -353,6 +530,13 @@ fn matrix_grouping_service_filter_and_empty_group() {
         json!({"property_key":"cluster","property_value":"east"})
     );
     assert_eq!(data[0]["usage"][0]["quantity"], 7);
+    assert_eq!(
+        data[1]["metric_group"],
+        json!({"property_key":"cluster","property_value":"west"})
+    );
+    for row in data.as_array().unwrap() {
+        assert_eq!(row["billable_metric"], json!({"id":"m","name":"Calls"}));
+    }
     assert_eq!(data[1]["usage"][0]["quantity"], 4);
     let first = format!("{base}&first_dimension_key=cluster&first_dimension_value=east");
     assert_eq!(series(&get(t, &first)), json!([7]));
@@ -367,19 +551,28 @@ fn matrix_grouping_service_filter_and_empty_group() {
         "billable_metric_id=m",
         "group_by=cluster",
         "billable_metric_id=m&first_dimension_key=cluster",
+        "billable_metric_id=m&first_dimension_value=east",
+        "billable_metric_id=m&first_dimension_key=cluster&first_dimension_value=east&second_dimension_value=aws",
         "billable_metric_id=m&second_dimension_key=provider&second_dimension_value=aws",
         "billable_metric_id=m&first_dimension_key=wrong&first_dimension_value=east",
         "timeframe_start=2026-03-10T00:00:00Z",
+        "timeframe_end=2026-03-10T00:00:00Z",
         "timeframe_start=2026-03-10T00:00:00Z&timeframe_end=2026-03-10T00:00:00Z",
         "timeframe_start=2026-03-10T00:00:00-07:00&timeframe_end=2026-03-10T09:00:00Z",
-        "group_by=cluster&group_by=user&billable_metric_id=m",
     ] {
-        assert_eq!(
-            t.get(&format!("/subscriptions/s/usage?{query}")).status,
-            400,
-            "{query}"
-        );
+        invalid_usage(t, &format!("/subscriptions/s/usage?{query}"));
     }
+    invalid(
+        call(
+            t,
+            "GET",
+            &format!("{grouped}&group_by=user"),
+            Value::Null,
+            400,
+        ),
+        "group_by",
+    );
+    assert_eq!(series(&get(t, "/subscriptions/s/usage")), json!([14]));
 }
 
 #[test]
@@ -493,6 +686,10 @@ fn expressions_subqueries_and_decimal_results() {
     let mut m = json!({"definitions":{},"timelines":{}});
     let cases = [
         (
+            "SELECT SUM(units * 0.00000000000000000001) FROM events",
+            serde_json::from_str("0.00000000000000000007").unwrap(),
+        ),
+        (
             "SELECT MAX(units) - EARLIEST_BY(units, timestamp_millis) FROM events",
             json!(3),
         ),
@@ -575,21 +772,33 @@ fn rejects_unsupported_queries_and_preserves_draft_parameters() {
         "SELECT COUNT(*), SUM(units * {{scale}}) FROM events",
         "SELECT SUM(units * {{scale}}) + cluster FROM events",
     ] {
-        call(
+        let error = call(
             t,
             "PUT",
             "/metrics/free",
             json!({"sql":sql,"name":"rejected"}),
             400,
         );
+        invalid(error, "sql");
+        assert_eq!(get(t, "/metrics/free"), original);
     }
-    assert_eq!(get(t, "/metrics/free"), original);
     let valid = json!({"sql":"SELECT SUM(units) * {{scale}} FROM events"});
-    call(t, "PUT", "/metrics/m", valid.clone(), 400);
-    call(t, "PUT", "/metrics/free", valid, 200);
+    let linked = get(t, "/metrics/m");
+    invalid(call(t, "PUT", "/metrics/m", valid.clone(), 400), "sql");
+    assert_eq!(get(t, "/metrics/m"), linked);
+    let updated = call(t, "PUT", "/metrics/free", valid, 200);
+    assert_eq!(
+        updated["parameter_definitions"],
+        original["parameter_definitions"]
+    );
+    assert_eq!(get(t, "/metrics/free"), updated);
     let item = post(t, "/items", json!({"name":"Requests"}))["id"].clone();
-    let mut body = json!({"name":"bad","item_id":item,"description":null,"sql":"SELECT SUM(units) FROM events","parameter_definitions":[]});
-    call(t, "POST", "/metrics", body.clone(), 400);
+    // The pinned parameter guide (11054ff) and closed NewBillableMetric disagree.
+    let mut body = json!({"name":"Calls","item_id":item,"description":null,
+        "sql":"SELECT SUM(units * {{scale}}) FROM events","parameter_definitions":[{"name":"scale","default_value":1}]});
+    let before = get(t, "/metrics");
+    invalid(call(t, "POST", "/metrics", body.clone(), 400), "body");
+    assert_eq!(get(t, "/metrics"), before);
     body.as_object_mut()
         .unwrap()
         .remove("parameter_definitions");
@@ -605,7 +814,8 @@ fn rejects_unsupported_queries_and_preserves_draft_parameters() {
         ),
     ] {
         body["sql"] = json!(sql);
-        call(t, "POST", "/metrics", body.clone(), 400);
+        invalid(call(t, "POST", "/metrics", body.clone(), 400), "sql");
+        assert_eq!(get(t, "/metrics"), before);
     }
     assert_eq!(get(t, "/metrics")["data"].as_array().unwrap().len(), 2);
 }
@@ -626,32 +836,93 @@ fn list_boundaries_cursor_and_dry_run_rollback() {
         },
     );
     assert_eq!(preview.status, 201);
+    assert_eq!(preview.headers["orb-dry-run"], "true");
     assert_eq!(get(t, "/metrics")["data"], json!([]));
     let one = post(t, "/metrics", body.clone());
-    let two = post(t, "/metrics", body);
+    assert_eq!(get(t, "/metrics")["data"], json!([one]));
+    let two = post(t, "/metrics", body.clone());
     assert_eq!(one["status"], "active");
+    // Include a nonmatching row in the same timestamp bucket.
+    let mut draft = body;
+    draft["status"] = json!("draft");
+    let third = post(t, "/metrics", draft);
+    assert_eq!(get(t, "/metrics?status=draft")["data"], json!([third]));
+    let all = get(t, "/metrics");
+    assert_eq!(all["data"].as_array().unwrap().len(), 3);
     let first = get(t, "/metrics?limit=1&status=active");
+    assert_eq!(first["pagination_metadata"]["has_more"], true);
     let cursor = first["pagination_metadata"]["next_cursor"]
         .as_str()
         .unwrap();
     let last = get(t, &format!("/metrics?cursor={cursor}&status=active"));
     assert_eq!(last["pagination_metadata"]["has_more"], false);
-    assert_ne!(last["data"][0]["id"], first["data"][0]["id"]);
-    assert_eq!(
-        t.get(&format!("/metrics?cursor={cursor}&status=draft"))
-            .status,
-        400
+    assert_eq!(last["pagination_metadata"]["next_cursor"], Value::Null);
+    let pages = [&first["data"][0], &last["data"][0]];
+    assert!(pages == [&one, &two] || pages == [&two, &one]);
+    invalid(
+        call(
+            t,
+            "GET",
+            &format!("/metrics?cursor={cursor}&status=draft"),
+            Value::Null,
+            400,
+        ),
+        "cursor",
     );
-    for (op, n) in [("gt", 0), ("gte", 2), ("lt", 0), ("lte", 2)] {
+    for (op, n) in [("gt", 0), ("gte", 3), ("lt", 0), ("lte", 3)] {
         let list = get(t, &format!("/metrics?created_at%5B{op}%5D={NOW}"));
         assert_eq!(list["data"].as_array().unwrap().len(), n);
     }
     let path = format!("/metrics/{}", two["id"].as_str().unwrap());
-    call(t, "PUT", &path, json!({"name":" "}), 400);
-    call(t, "PUT", &path, json!({"item_id":"absent"}), 400);
+    invalid(
+        call(t, "PUT", &path, json!({"item_id":"absent"}), 400),
+        "item_id",
+    );
     assert_eq!(get(t, &path), two);
-    assert_eq!(t.get("/metrics/absent").status, 404);
-    assert_eq!(t.get("/subscriptions/absent/usage").status, 404);
+    for (method, path, title) in [
+        ("POST", "/metrics/absent/archive", "Metric not found"),
+        ("GET", "/metrics/absent", "Metric not found"),
+        (
+            "GET",
+            "/subscriptions/absent/usage",
+            "Subscription not found",
+        ),
+    ] {
+        let err = call(t, method, path, Value::Null, 404);
+        assert_eq!(
+            err,
+            json!({"status":404,"title":title,"detail":title,
+            "type":"https://docs.withorb.com/reference/error-responses#404-resource-not-found"})
+        );
+    }
+    assert_eq!(get(t, "/metrics"), all);
+}
+
+#[test]
+fn local_sql_byte_limit_rolls_back_oversized_edit() {
+    let c = launch(None, json!({}));
+    let t = &c.twin;
+    let item = post(t, "/items", json!({"name":"Requests"}));
+    let sql = format!("{:8192}", "SELECT COUNT(*) FROM events");
+    let draft = post(
+        t,
+        "/metrics",
+        json!({"item_id":item["id"],"name":"Calls","status":"draft",
+        "description":null,"sql":sql}),
+    );
+    let path = format!("/metrics/{}", draft["id"].as_str().unwrap());
+    assert_eq!(get(t, &path), draft);
+    invalid(
+        call(
+            t,
+            "PUT",
+            &path,
+            json!({"sql":format!("{sql} "),"name":"Oversize"}),
+            400,
+        ),
+        "sql",
+    );
+    assert_eq!(get(t, &path), draft);
 }
 
 #[test]
@@ -723,18 +994,74 @@ fn live_child_selection_and_interval_edits_apply_before_aggregation() {
     b["external_customer_id"] = json!("b");
     let mut before = event("early", "2026-03-07T07:59:59Z", 20);
     before["external_customer_id"] = json!("b");
-    ingest(t, json!([b, before, event("parent", FIRST, 6)]));
-    let read = || series(&get(t, &format!("{path}/usage")));
-    assert_eq!(read(), json!([3]));
+    let mut unpaid = event("unpaid", FIRST, 10);
+    unpaid["properties"]["paid"] = json!(false);
+    ingest(
+        t,
+        json!([
+            b,
+            before,
+            event("parent", FIRST, 6),
+            unpaid,
+            event("small", FIRST, 5)
+        ]),
+    );
+    let usage = format!("{path}/usage");
+    let schedule = get(t, &path);
+    assert_eq!(
+        schedule["price_intervals"][0]["usage_customer_ids"],
+        json!([child["id"]])
+    );
+    check_cached(t, &usage, NOW, 3);
+    // Include the early event in the requested range to isolate service eligibility.
+    let wider = format!("{usage}?timeframe_start=2026-03-07T07:00:00Z&timeframe_end={END}");
+    assert_eq!(series(&get(t, &wider)), json!([3]));
+    let intervals = format!("{path}/price_intervals");
+    let bad = json!({"edit":[{"price_interval_id":sub["price_intervals"][0]["id"],"usage_customer_ids":["absent"]}]});
+    invalid(call(t, "POST", &intervals, bad, 400), "usage_customer_ids");
+    assert_eq!(get(t, &path), schedule);
+    check_cached(t, &usage, NOW, 3);
     call(
         t,
         "POST",
-        &format!("{path}/price_intervals"),
+        &intervals,
         json!({"edit":[{
         "price_interval_id":sub["price_intervals"][0]["id"],"usage_customer_ids":[owner["id"]],"filter":"paid AND units >= 6"}]}),
         200,
     );
-    assert_eq!(read(), json!([6]));
+    let changed = get(t, &path);
+    assert_eq!(
+        changed["price_intervals"][0]["usage_customer_ids"],
+        json!([owner["id"]])
+    );
+    assert_eq!(
+        changed["price_intervals"][0]["filter"],
+        "paid AND units >= 6"
+    );
+    check_cached(t, &usage, NOW, 6);
+    let mut amendment = event("parent", FIRST, 7);
+    amendment.as_object_mut().unwrap().remove("idempotency_key");
+    let later = "2026-03-10T12:00:01Z";
+    c.ok(json!({"op":"advance","to":later}));
+    for _ in 0..2 {
+        assert_eq!(
+            call(t, "PUT", "/events/parent", amendment.clone(), 200),
+            json!({"amended":"parent"})
+        );
+        check_cached(t, &usage, later, 7);
+    }
+    assert_eq!(
+        call(t, "PUT", "/events/parent/deprecate", Value::Null, 200),
+        json!({"deprecated":"parent"})
+    );
+    check_cached(t, &usage, later, 0);
+    let override_edit = json!({"edit":[{
+        "price_interval_id":sub["price_intervals"][0]["id"],
+        "metric_parameter_overrides":{"unknown":2}
+    }]});
+    invalid(call(t, "POST", &intervals, override_edit, 400), "billing");
+    assert_eq!(get(t, &path), changed);
+    check_cached(t, &usage, later, 0);
 }
 
 #[test]
@@ -743,6 +1070,10 @@ fn evaluation_errors_are_isolated_and_empty_windows_are_zero() {
     for (name, sql) in [
         ("bad", "SELECT SUM(cluster) FROM events"),
         ("divide", "SELECT SUM(units)/0 FROM events"),
+        (
+            "overflow",
+            "SELECT SUM(units)*79228162514264337593543950335 FROM events",
+        ),
         ("invalid", "SELECT SUM(units) FROM events WHERE units"),
     ] {
         m["definitions"][name] = definition(sql);
@@ -756,8 +1087,8 @@ fn evaluation_errors_are_isolated_and_empty_windows_are_zero() {
     customer(t, "a");
     assert_eq!(series(&get(t, "/subscriptions/s/usage")), json!([0]));
     ingest(t, json!([event("good", FIRST, 6)]));
-    for id in ["bad", "divide", "invalid", "wrong"] {
-        assert_eq!(t.get(&format!("/subscriptions/{id}/usage")).status, 400);
+    for id in ["bad", "divide", "overflow", "invalid", "wrong"] {
+        invalid_usage(t, &format!("/subscriptions/{id}/usage"));
     }
     assert_eq!(series(&get(t, "/subscriptions/s/usage")), json!([6]));
 }

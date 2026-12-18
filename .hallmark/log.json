@@ -1,0 +1,33 @@
+[
+ {
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "custom",
+  "axes": "light/grotesk-sans/warm",
+  "hero": "none",
+  "nav": "local activity and saved runs",
+  "footer": "none",
+  "imagery": "live browser views",
+  "photos": [],
+  "entry": "monitor/index.html",
+  "fingerprint": [
+   "paper",
+   "ink",
+   "timeline",
+   "right inspector",
+   "stepped replay",
+   "time column"
+  ],
+  "sections": [
+   "activity",
+   "customer",
+   "event",
+   "saved evidence"
+  ],
+  "signature": "The pinned retry and the one confirmed meter change",
+  "waived": [],
+  "prompt": "Local Orb Twin billing monitor with saved-run inspection",
+  "date": "2026-12-17",
+  "mode": "build"
+ }
+]
