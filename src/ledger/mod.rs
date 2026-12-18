@@ -31,6 +31,48 @@ use std::collections::{BTreeMap, BTreeSet};
 const ZERO: Decimal = Decimal::ZERO;
 const DEFAULT_UNIT: &str = "credits";
 
+// Keep just the automatic offsets while downstream consumers are behind.
+// Manual entries, cash, funding history and block metadata remain in the book.
+pub(crate) fn retain_offsets(state: &mut State) {
+    let revision = state.billing_revision(crate::runtime::Stage::Ledger);
+    let mut offsets = json!({});
+    for (key, book) in &state.resources {
+        let Some(id) = key.strip_prefix("ledger.book.") else {
+            continue;
+        };
+        let entries = book["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| !e["price_id"].is_null())
+            .map(|e| {
+                json!({"price_id":e["price_id"], "invoice_id":e["invoice_id"],
+                "effective_date":e["effective_date"], "amount":e["amount"]})
+            })
+            .collect();
+        offsets[id] = Value::Array(entries);
+    }
+    state
+        .resources
+        .insert(format!("billing.offsets.{revision}"), offsets);
+}
+
+pub(crate) fn offsets<'a>(state: &'a State, id: &str, stage: crate::runtime::Stage) -> &'a [Value] {
+    let revision = state.billing_revision(stage);
+    if revision != state.billing_revision(crate::runtime::Stage::Ledger) {
+        return state
+            .resources
+            .get(&format!("billing.offsets.{revision}"))
+            .and_then(|offsets| offsets[id].as_array())
+            .map_or(&[], Vec::as_slice);
+    }
+    state
+        .resources
+        .get(&format!("ledger.book.{id}"))
+        .and_then(|book| book["entries"].as_array())
+        .map_or(&[], Vec::as_slice)
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Book {
     blocks: Vec<Block>,
@@ -244,31 +286,30 @@ impl<'a> Account<'a> {
 }
 
 // A stale wakeup after deactivation/deletion must not buy a replacement grant.
-pub(crate) fn wake(state: &mut State, id: &str, unit: &str) -> Result<()> {
+pub(crate) fn wake(state: &mut State, id: &str, unit: &str, scheduled: Instant) -> Result<()> {
     let Some(customer) = customers::resolve(state, Some(id), None) else {
         return Ok(());
     };
-    let now = state.now();
     let mut account = Account::load(state, customer)?;
-    account.book.scheduled.remove(&(now, unit.to_owned()));
+    account.book.scheduled.remove(&(scheduled, unit.to_owned()));
     let mut changed = account
         .book
         .rules
         .get(unit)
-        .is_some_and(|r| r.active == now);
+        .is_some_and(|r| r.active == scheduled);
     let mut allocation_due = false;
     for i in 0..account.book.blocks.len() {
         let b = &account.book.blocks[i];
         if b.deleted || b.unit != unit {
             continue;
         }
-        changed |= b.effective == now && b.balance > ZERO;
+        changed |= b.effective == scheduled && b.balance > ZERO;
         for invoice in b.funding.clone() {
             changed |= account.issue_draft(&invoice)?;
         }
         let b = &account.book.blocks[i];
         if b.allocation.is_some() {
-            allocation_due |= b.balance > ZERO && b.expiry == Some(now);
+            allocation_due |= b.balance > ZERO && b.expiry == Some(scheduled);
         } else {
             changed |= account.expire(i)?;
         }

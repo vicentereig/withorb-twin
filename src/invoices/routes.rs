@@ -316,10 +316,9 @@ fn list(input: &Input, state: &State) -> Result<Reply> {
 }
 fn dispatch(input: &Input, state: &mut State) -> Result<Reply> {
     let body = input.body.as_ref().unwrap_or(&Value::Null);
-    let cfg = Config::request(input);
     let now = state.now();
     match input.operation {
-        "create-invoice" => return create(state, body, &cfg),
+        "create-invoice" => return create(state, body, &Config::request(input)),
         "list-invoices" | "list-invoices-summary" => return list(input, state),
         "fetch-upcoming-invoice" => {
             let Some(sub) = subscriptions::load(
@@ -329,16 +328,15 @@ fn dispatch(input: &Input, state: &mut State) -> Result<Reply> {
             else {
                 return Ok(missing());
             };
-            let schedule = recurring::Schedule::new(state, &sub, &cfg)?;
-            let Some((&k, g)) = schedule.groups.iter().find(|((at, _, _), _)| *at > now) else {
+            let Some(doc) = monitor_upcoming(state, &sub, input.providers, input.grace_seconds)?
+            else {
                 return Ok(missing());
             };
-            let mut doc = schedule.render(k, g, false, None)?.doc;
-            doc["target_date"] = doc.as_object_mut().unwrap().remove("invoice_date").unwrap();
             return Ok(read(input, doc, now));
         }
         _ => {}
     }
+    let cfg = Config::request(input);
     let i = input
         .params
         .get("invoice_id")

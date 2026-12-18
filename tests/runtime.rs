@@ -3,6 +3,8 @@ use common::{DEFAULT, KEY, Options, Twin, Workspace, rejected};
 use serde_json::{Value, json};
 #[path = "common/control.rs"]
 mod control;
+#[path = "runtime/queued.rs"]
+mod queued;
 use control::Client;
 
 fn scope() -> Value {

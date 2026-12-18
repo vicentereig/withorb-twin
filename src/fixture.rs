@@ -12,6 +12,7 @@ pub struct Options {
     pub port: u16,
     pub control: Option<std::path::PathBuf>,
     pub database: Option<std::path::PathBuf>,
+    pub telemetry: Option<std::path::PathBuf>,
     seed: Option<String>,
     snapshot: Option<String>,
     fingerprint: Option<String>,
@@ -36,6 +37,7 @@ impl Options {
                 }
                 "--control" => opts.control = Some(value.into()),
                 "--database" => opts.database = Some(value.into()),
+                "--telemetry" => opts.telemetry = Some(value.into()),
                 "--seed" => opts.seed = Some(value),
                 "--snapshot" => opts.snapshot = Some(value),
                 "--fingerprint" => opts.fingerprint = Some(value),

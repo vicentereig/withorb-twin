@@ -8,19 +8,19 @@ use std::{
     fs::{File, OpenOptions, TryLockError},
     os::unix::fs::OpenOptionsExt,
     path::Path,
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Default)]
 pub(super) struct Reservations(Mutex<HashSet<String>>);
 
-pub struct Reservation<'a> {
-    local: &'a Reservations,
+pub struct Reservation {
+    local: Arc<Reservations>,
     key: String,
     file: Option<File>,
 }
 
-impl Drop for Reservation<'_> {
+impl Drop for Reservation {
     fn drop(&mut self) {
         drop(self.file.take());
         self.local.0.lock().unwrap().remove(&self.key);
@@ -28,12 +28,12 @@ impl Drop for Reservation<'_> {
 }
 
 impl Runtime {
-    pub(crate) fn reserve(&self, key: &str) -> Result<Option<Reservation<'_>>> {
+    pub(crate) fn reserve(&self, key: &str) -> Result<Option<Reservation>> {
         if !self.reservations.0.lock().unwrap().insert(key.to_owned()) {
             return Ok(None);
         }
         let mut guard = Reservation {
-            local: &self.reservations,
+            local: self.reservations.clone(),
             key: key.to_owned(),
             file: None,
         };

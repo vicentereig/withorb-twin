@@ -15,14 +15,10 @@
     <header>
       <a class="brand" href="/monitor/" aria-label="Orb Twin home">Orb Twin</a>
       <nav aria-label="Views">
-        <a id="live-link" href="?">Activity</a>
+        <a id="live-link" href="?">Overview</a>
+        <a id="log-link" href="#activity">Activity log</a>
         <a id="saved-link" href="?view=saved">Saved runs</a>
       </nav>
-      <div class="scope" id="scope"></div>
-      <div class="signal">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M1 10h4l3-7 4 14 3-7h4"/></svg>
-        <span id="status" role="status">Connecting</span>
-      </div>
     </header>
     <main id="main" tabindex="-1">
       <noscript>Enable JavaScript to stream local billing activity. <a href="/monitor/usage.json">Read the synthetic usage cassette</a></noscript>
@@ -36,14 +32,25 @@
           </form>
         </div>
         <div class="toolbar">
-          <div>
-            <h1>Billing activity</h1>
-            <div class="clock"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M10 5v5l3 2"/></svg><time id="clock">Waiting for the virtual clock</time></div>
+          <div class="toolbar-head">
+            <h1 id="subject">Billing activity</h1>
+            <div class="choices" id="choices"></div>
+            <button id="pause" type="button" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5v10M13 5v10"/></svg><span>Pause</span></button>
           </div>
-          <button id="pause" type="button" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5v10M13 5v10"/></svg><span>Pause</span></button>
+          <div class="toolbar-meta">
+            <div class="clock"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M10 5v5l3 2"/></svg><time id="clock">Waiting for the virtual clock</time></div>
+            <div class="signal"><span id="status" role="status">Connecting</span></div>
+          </div>
+          <div class="scope" id="scope"></div>
         </div>
-        <div class="split">
+        <div id="instrument" hidden></div>
+        <dialog id="inspection" aria-labelledby="inspection-title">
+          <div class="line"><h2 id="inspection-title">Evidence</h2><button type="button" id="close">Close</button></div>
+          <div id="proof"></div>
+        </dialog>
+        <div id="activity" class="split" tabindex="-1">
           <section class="list" aria-label="Activity feed">
+            <div class="line log-title"><h2>Activity log</h2><a href="#main">Overview</a></div>
             <div id="filters">
               <label>Customer<select name="customer"></select></label>
               <button type="button" id="more" class="mobile" aria-expanded="false" aria-controls="subscription-filter meter-filter kind-filter clear">Filters</button>

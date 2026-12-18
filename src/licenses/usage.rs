@@ -4,13 +4,14 @@ use crate::{
     events,
     metrics::{self, query::Row},
     rating::{self, Amount, Line, decimal},
+    runtime::Stage,
     subscriptions::Cycle,
 };
 
 /// Per-day contribution to one interval in the price's own pricing unit.
 /// The ledger can combine uncovered amounts with ordinary usage, adjust the
 /// resulting lines once, then allocate eligible shared funds.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Charge {
     pub day: Instant,
     /// Start of the effective fee period, including any intraday cut.
@@ -20,10 +21,28 @@ pub struct Charge {
     pub license_id: Option<String>,
     pub active: bool,
     pub eligible: bool,
+    #[serde(with = "ratio")]
     pub quantity: Amount,
+    #[serde(with = "ratio")]
     pub gross: Amount,
+    #[serde(with = "ratio")]
     pub covered: Amount,
+    #[serde(with = "ratio")]
     pub waived: Amount,
+}
+
+// Keep exact fractions across the rating/ledger transaction boundary.
+mod ratio {
+    use super::Amount;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub(super) fn serialize<S: Serializer>(value: &Amount, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(value)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Amount, D::Error> {
+        String::deserialize(d)?.parse().map_err(D::Error::custom)
+    }
 }
 
 impl Charge {
@@ -149,7 +168,7 @@ struct History<'a> {
 }
 
 impl History<'_> {
-    fn calculate(&self, start: Instant, end: Instant) -> Result<Vec<Charge>> {
+    fn calculate(&self, start: Instant, end: Instant, stage: Stage) -> Result<Vec<Charge>> {
         let Self {
             state,
             sub,
@@ -160,7 +179,7 @@ impl History<'_> {
         ensure!(start < end);
         let timeline = sub.usage(state.now())?;
         let mut reports = vec![];
-        for event in events::effective(state)? {
+        for event in events::for_stage(state, stage)? {
             let Some(customer) = events::customer(state, event) else {
                 continue;
             };
@@ -295,7 +314,12 @@ pub(crate) fn for_ledger(
         .now()
         .checked_add_signed(chrono::TimeDelta::nanoseconds(1))
         .context("clock")?;
-    through(state, sub, definitions, end)
+    if state.pending_wake(sub.customer["id"].as_str()).is_none()
+        && let Some(charges) = rating::prepared(state, sub)?
+    {
+        return Ok(charges);
+    }
+    through(state, sub, definitions, end, Stage::Ledger)
 }
 
 pub(crate) fn through(
@@ -303,6 +327,7 @@ pub(crate) fn through(
     sub: &Subscription,
     definitions: &Value,
     end: Instant,
+    stage: Stage,
 ) -> Result<Vec<Charge>> {
     let mut seats = occupants(state, sub)?;
     for s in &mut seats {
@@ -310,6 +335,20 @@ pub(crate) fn through(
     }
     let cal = Calendar::new(&sub.zone)?;
     let start = cal.days(sub.start(), 0)?;
+    let mut end = end;
+    if matches!(stage, Stage::Ledger | Stage::Invoice | Stage::Alert)
+        && let Some(at) = state.pending_wake(sub.customer["id"].as_str())
+    {
+        end = end.min(at);
+    }
+    if stage == Stage::Invoice
+        && let Some(at) = state.pending_wake(None)
+    {
+        end = end.min(at);
+    }
+    if end <= start {
+        return Ok(vec![]);
+    }
     History {
         state,
         sub,
@@ -317,7 +356,7 @@ pub(crate) fn through(
         view: View::Ledger(definitions),
         cal,
     }
-    .calculate(start, end)
+    .calculate(start, end, stage)
 }
 
 /// Project effective licensed service in [start,end), using local midnight
@@ -343,7 +382,7 @@ pub fn project(
         cal,
     };
     Ok(history
-        .calculate(start, end)?
+        .calculate(start, end, Stage::Rating)?
         .into_iter()
         .filter(|c| c.day >= start)
         .collect())
@@ -411,7 +450,7 @@ pub(super) fn read(
     };
     let cal = &history.cal;
     let mut usage = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
-    for charge in history.calculate(start, end)? {
+    for charge in history.calculate(start, end, Stage::Rating)? {
         if let Some(id) = &charge.license_id {
             let p = sub
                 .intervals

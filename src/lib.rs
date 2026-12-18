@@ -18,4 +18,5 @@ pub mod reporting;
 pub mod runtime;
 mod s3;
 pub mod subscriptions;
+pub mod telemetry;
 pub mod webhooks;

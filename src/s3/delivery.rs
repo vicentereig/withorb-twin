@@ -9,6 +9,19 @@ use chrono::TimeDelta;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 
+pub(crate) struct Parsed(Result<Vec<Row>>);
+
+pub(crate) fn parse_file(runtime: &Runtime, state: &State, id: &str) -> Result<Option<Parsed>> {
+    let Some(message) = state.storage.messages.iter().find(|m| m.id == id) else {
+        return Ok(None);
+    };
+    if message.finished || message.visible > state.now() {
+        return Ok(None);
+    }
+    let f = &runtime.s3().context("Missing storage fixture")?.fixture;
+    Ok(Some(message.parse(state, f)?))
+}
+
 impl Message {
     fn key(&self, f: &Fixture) -> Result<String> {
         let body = crate::json::from_slice(self.body.as_bytes())?;
@@ -54,15 +67,7 @@ impl Message {
         Ok(())
     }
 
-    // Commit the cursor with all effects of each admitted chunk. A quota
-    // pause retains the exact object version and resumes at its first unseen row.
-    fn process(
-        &mut self,
-        runtime: &Runtime,
-        state: &mut State,
-        sync: &SyncConfig,
-    ) -> Result<Option<Instant>> {
-        let f = &sync.fixture;
+    fn parse(&self, state: &State, f: &Fixture) -> Result<Parsed> {
         let key = self.key(f)?;
         let bytes = STANDARD.decode(
             state
@@ -71,14 +76,40 @@ impl Message {
                 .get(&self.id)
                 .context("Missing object")?,
         )?;
-        let Ok(rows) = f.parse(&key, &bytes) else {
+        Ok(Parsed(f.parse(&key, &bytes)))
+    }
+
+    // Commit the cursor with all effects of each admitted chunk. A quota
+    // pause retains the exact object version and resumes at its first unseen row.
+    fn process(
+        &mut self,
+        runtime: &Runtime,
+        state: &mut State,
+        sync: &SyncConfig,
+        parsed: Option<Parsed>,
+    ) -> Result<Option<Instant>> {
+        let f = &sync.fixture;
+        let key = self.key(f)?;
+        let parsed = match parsed {
+            Some(data) => data,
+            None => self.parse(state, f)?,
+        };
+        let Ok(rows) = parsed.0 else {
             state.journal.file(400, 0, 0);
             self.failure(state, f, &key, None, "parse")?;
             return Ok(None);
         };
         let mut rows = rows.into_iter().enumerate().skip(self.offset);
         while rows.len() > 0 {
-            let count = http::charge_file(state, runtime, rows.len().min(events::MAX_BATCH));
+            let chunk = rows.len().min(events::MAX_BATCH);
+            // Reserve enough room for the entire chunk, including a possible
+            // retry by key. Leave its quota and cursor untouched while full.
+            if !state.can_meter(chunk) {
+                self.waiting_for = Some(chunk);
+                return Ok(Some(state.now()));
+            }
+            self.waiting_for = None;
+            let count = http::charge_file(state, runtime, chunk);
             if count == 0 {
                 let now = state.now();
                 let seconds = 60 - now.timestamp().rem_euclid(60);
@@ -88,7 +119,7 @@ impl Message {
                     - TimeDelta::nanoseconds(now.timestamp_subsec_nanos().into());
                 return Ok(Some(next));
             }
-            let failed = sync.ingest_rows(runtime, state, rows.by_ref().take(count))?;
+            let failed = sync.ingest_rows(runtime, state, &self.id, rows.by_ref().take(count))?;
             if !failed.is_empty() {
                 state.journal.file(400, 0, 0);
             }
@@ -106,6 +137,7 @@ impl SyncConfig {
         &self,
         runtime: &Runtime,
         state: &mut State,
+        version: &str,
         rows: impl Iterator<Item = (usize, Row)>,
     ) -> Result<BTreeMap<usize, &'static str>> {
         let mut failures = BTreeMap::new();
@@ -124,7 +156,7 @@ impl SyncConfig {
         }
         let accept = |state: &mut State, batch: &[Value]| -> Result<bool> {
             let before = events::sequence(state);
-            let status = self.ingest.accept(runtime, state, batch)?.status;
+            let status = self.ingest.accept(runtime, state, version, batch)?.status;
             let added = (events::sequence(state) - before) as usize;
             if status == 200 {
                 state.journal.file(status, added, batch.len() - added);
@@ -165,11 +197,10 @@ impl SyncConfig {
     }
 }
 
-fn failed(script: &mut VecDeque<Outcome>) -> bool {
-    matches!(
-        script.pop_front(),
-        Some(Outcome::Rejection | Outcome::Timeout)
-    )
+fn failure(script: &mut VecDeque<Outcome>) -> Option<Outcome> {
+    script
+        .pop_front()
+        .filter(|o| !matches!(o, Outcome::Success))
 }
 
 pub(crate) fn deliver(
@@ -177,6 +208,7 @@ pub(crate) fn deliver(
     state: &mut State,
     id: &str,
     parent: Option<String>,
+    parsed: Option<Parsed>,
 ) -> Result<()> {
     let sync = runtime.s3().context("Missing storage fixture")?;
     let Some(index) = state.storage.messages.iter().position(|m| m.id == id) else {
@@ -193,13 +225,17 @@ pub(crate) fn deliver(
         message.visible
     } else {
         message.receipt = None;
-        if !message.finished && failed(&mut state.storage.read_outcomes) {
+        if !message.finished
+            && let Some(reason) = failure(&mut state.storage.read_outcomes)
+        {
+            state.observe_file_retry(reason);
             retry()?
         } else if !message.finished
-            && let Some(next) = message.process(runtime, state, sync)?
+            && let Some(next) = message.process(runtime, state, sync, parsed)?
         {
             next
-        } else if failed(&mut state.storage.ack_outcomes) {
+        } else if let Some(reason) = failure(&mut state.storage.ack_outcomes) {
+            state.observe_file_retry(reason);
             // The same notification will become visible again. Its terminal
             // cursor prevents reclassifying accepted rows after grace expires.
             // New notifications still deduplicate through ordinary event keys.

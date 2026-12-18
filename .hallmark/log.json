@@ -2,6 +2,38 @@
  {
   "scope": "app",
   "shape": "app screen",
+  "theme": "cobalt",
+  "axes": "light/grotesk-sans/warm",
+  "hero": "none",
+  "nav": "overview, activity log and saved runs",
+  "footer": "none",
+  "imagery": "live browser views",
+  "photos": [],
+  "entry": "monitor/index.html",
+  "fingerprint": [
+   "paper",
+   "ink",
+   "credit history",
+   "shared threshold",
+   "attempt marks",
+   "time column"
+  ],
+  "sections": [
+   "credit position",
+   "work in flight",
+   "credit history",
+   "activity",
+   "saved evidence"
+  ],
+  "signature": "The current input moves through workers while the credit balance waits for a ledger commit",
+  "waived": [],
+  "prompt": "Inspect queued local billing, notification retries and confirmed economic outcomes",
+  "date": "2026-12-18",
+  "mode": "build"
+ },
+ {
+  "scope": "app",
+  "shape": "app screen",
   "theme": "custom",
   "axes": "light/grotesk-sans/warm",
   "hero": "none",

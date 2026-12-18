@@ -128,19 +128,17 @@ fn groups<'a>(s: &'a Subscription, cal: &Calendar, now: Instant) -> Result<Group
     Ok(groups)
 }
 
-fn credits(state: &State, s: &Subscription, sl: &Slice) -> Result<Amount> {
+fn credits(state: &State, s: &Subscription, sl: &Slice, stage: Stage) -> Result<Amount> {
     if sl.advance() || sl.p.trial {
         return Ok(Amount::default());
     }
-    let book = state
-        .resources
-        .get(&format!("ledger.book.{}", id(&s.customer)));
-    let Some(book) = book else {
+    let offsets = ledger::offsets(state, id(&s.customer), stage);
+    if offsets.is_empty() {
         return Ok(Amount::default());
-    };
+    }
     let projection = ledger::ArrearsPeriod::new(s, sl.p, sl.cycle)?.projection_id(s)?;
     let mut result = Amount::default();
-    for entry in array(&book["entries"])
+    for entry in offsets
         .iter()
         .filter(|e| e["invoice_id"] == projection && e["price_id"] == sl.p.price["id"])
     {
@@ -371,6 +369,7 @@ pub(super) struct Crossing {
 }
 pub(super) struct Schedule<'a> {
     state: &'a State,
+    stage: Stage,
     as_of: Instant,
     s: &'a Subscription,
     cfg: &'a Config<'a>,
@@ -381,10 +380,16 @@ pub(super) struct Schedule<'a> {
 }
 impl<'a> Schedule<'a> {
     pub fn new(state: &'a State, s: &'a Subscription, cfg: &'a Config) -> Result<Self> {
-        Self::at(state, s, cfg, state.now())
+        Self::at(state, s, cfg, state.now(), Stage::Invoice)
     }
 
-    fn at(state: &'a State, s: &'a Subscription, cfg: &'a Config, as_of: Instant) -> Result<Self> {
+    fn at(
+        state: &'a State,
+        s: &'a Subscription,
+        cfg: &'a Config,
+        as_of: Instant,
+        stage: Stage,
+    ) -> Result<Self> {
         let cal = Calendar::new(&s.zone)?;
         let customer = customers::resolve(state, Some(id(&s.customer)), None).context("payer")?;
         let charges = if as_of >= s.start()
@@ -403,15 +408,16 @@ impl<'a> Schedule<'a> {
                 let mut definitions = cfg.definitions.clone();
                 definitions["metric_synthetic"] =
                     json!({"id":"metric_synthetic","sql":"SELECT COUNT(*) FROM events"});
-                licenses::through(state, s, &definitions, end)?
+                licenses::through(state, s, &definitions, end, stage)?
             } else {
-                licenses::through(state, s, cfg.definitions, end)?
+                licenses::through(state, s, cfg.definitions, end, stage)?
             }
         } else {
             vec![]
         };
         let groups = groups(s, &cal, as_of)?;
         Ok(Self {
+            stage,
             as_of,
             cal,
             customer,
@@ -611,7 +617,8 @@ impl<'a> Schedule<'a> {
                 if partial { at } else { sl.end },
                 &sl.p.options,
             );
-            let credits = credits(self.state, s, sl)?.min(line.adjusted_subtotal.clone());
+            let credits =
+                credits(self.state, s, sl, self.stage)?.min(line.adjusted_subtotal.clone());
             let prior = previous(self.state, s, sl, at, projected)?;
             let (charge, mut net) = lines::amounts(
                 &mut item,
@@ -778,8 +785,13 @@ impl<'a> Schedule<'a> {
                 .find(|sl| sl.p.id == interval && sl.start == start)
                 .map_or(start, |sl| sl.end);
             let view = crossing_view(self.state, settings, cut, at)?;
-            let historical =
-                Schedule::at(view.as_ref().unwrap_or(self.state), self.s, self.cfg, at)?;
+            let historical = Schedule::at(
+                view.as_ref().unwrap_or(self.state),
+                self.s,
+                self.cfg,
+                at,
+                self.stage,
+            )?;
             let current = historical.usage_prefix(projected)?;
             let credits = revised.settings["closing_credits"]
                 .as_object_mut()
@@ -924,7 +936,7 @@ pub(crate) fn alert_total(
 ) -> Result<Amount> {
     let grace = BTreeMap::new();
     let cfg = Config::new(providers, &grace);
-    let schedule = Schedule::new(state, sub, &cfg)?;
+    let schedule = Schedule::at(state, sub, &cfg, state.now(), Stage::Alert)?;
     let mut total = Amount::default();
     let mut prior = Prefixes::default();
     for (&slot, group) in &schedule.groups {

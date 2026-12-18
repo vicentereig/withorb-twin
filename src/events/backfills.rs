@@ -187,12 +187,15 @@ pub(crate) fn transition(state: &mut State, id: &str) -> Result<()> {
     let version = projection::invalidate(state)?;
     if !reverting {
         record["version"] = json!(version);
+    } else if state.is_queued() {
+        record["reverted_version"] = json!(version);
     }
     finish(state, id, record, reverting)?;
     Ok(())
 }
 
 fn finish(state: &mut State, id: &str, mut record: Value, reverting: bool) -> Result<Reply> {
+    state.observe_reflection(id);
     let doc = &mut record["doc"];
     let wire = if reverting {
         doc["status"] = json!("reverted");

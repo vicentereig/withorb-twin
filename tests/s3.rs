@@ -5,6 +5,8 @@ mod common;
 #[allow(dead_code)]
 #[path = "common/control.rs"]
 mod control;
+#[path = "webhooks/receiver.rs"]
+mod receiver;
 #[path = "vcr/strict.rs"]
 mod strict;
 
@@ -53,7 +55,11 @@ impl Store {
     }
 
     fn initialize(c: Client, provider: Value, trial: bool) -> Self {
-        let ready = c.ok(init(provider, trial));
+        Self::configured(c, init(provider, trial))
+    }
+
+    fn configured(c: Client, command: Value) -> Self {
+        let ready = c.ok(command);
         let endpoint = ready["s3"]["endpoint"].as_str().unwrap().to_string();
         let queue = ready["s3"]["queueUrl"].as_str().unwrap().to_string();
         assert!(queue == format!("{endpoint}/000000000000/orb-events"));
@@ -532,7 +538,11 @@ fn same_database_isolates_buckets_messages_and_capabilities_across_scopes() {
     assert_eq!(b.volume(), 1);
 }
 
+#[path = "s3/billing_matrix.rs"]
+mod billing_matrix;
 #[path = "s3/delivery.rs"]
 mod delivery;
 #[path = "s3/parity_40.rs"]
 mod parity_40;
+#[path = "s3/queued.rs"]
+mod queued;

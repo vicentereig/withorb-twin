@@ -7,13 +7,13 @@ mod filter;
 mod projection;
 
 pub(crate) use backfills::transition;
-pub(crate) use projection::history;
 pub use projection::{effective, version};
+pub(crate) use projection::{for_stage, has_reports, history, meter, pending_invoice};
 
 use crate::{
     customers,
     http::{Input, Reply, Routes, json, problem, validation},
-    runtime::{Instant, State},
+    runtime::{Cause, Instant, JobKind, StageInput, State},
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, Datelike, TimeDelta};
@@ -168,18 +168,25 @@ fn ingest(input: &Input, state: &mut State) -> Result<Reply> {
     } else {
         None
     };
-    batch(state, events, grace(input), target.as_ref())
+    let source = target.as_ref().map_or(Source::Http, Source::Backfill);
+    batch(state, events, grace(input), source)
 }
 
-/// Accept a schema-checked batch inside the caller's transaction. The transport
+/// Accept a schema-checked HTTP batch inside the caller's transaction. The transport
 /// applies the batch cap and charges attempted rows before deduplication.
 pub fn accept(state: &mut State, events: &[Value], grace_seconds: u32) -> Result<Reply> {
     batch(
         state,
         events,
         TimeDelta::seconds(grace_seconds.into()),
-        None,
+        Source::Http,
     )
+}
+
+pub(crate) enum Source<'a> {
+    Http,
+    S3(&'a str),
+    Backfill(&'a Value),
 }
 
 pub(crate) fn sequence(state: &State) -> u64 {
@@ -190,12 +197,17 @@ pub(crate) fn sequence(state: &State) -> u64 {
         .unwrap_or_default()
 }
 
-fn batch(
+pub(crate) fn batch(
     state: &mut State,
     events: &[Value],
     grace: TimeDelta,
-    target: Option<&Value>,
+    source: Source<'_>,
 ) -> Result<Reply> {
+    let (target, cause) = match source {
+        Source::Backfill(doc) => (Some(doc), Cause::Http),
+        Source::Http => (None, Cause::Http),
+        Source::S3(_) => (None, Cause::S3),
+    };
     let backfill = target.map(|doc| doc["id"].as_str().unwrap());
     let now = state.now();
     let mut failures = Failures::new();
@@ -264,6 +276,16 @@ fn batch(
     }
     let mut sequence = sequence(state);
     let added = pending.len();
+    // Reserve capacity after validating the whole batch. A duplicate needs
+    // no new work, even while the metering queue is saturated.
+    let queued = added > 0 && backfill.is_none() && state.is_queued();
+    if queued && !state.can_meter(added) {
+        return Ok(problem(429, "too-many-requests", "Metering queue full"));
+    }
+    let revision = sequence
+        .checked_add(added as u64)
+        .context("Event sequence exhausted")?;
+    state.observe_acceptance(cause, added, events.len() - added, backfill);
     if backfill.is_none()
         && (state.webhooks.selected("ingestion.unmatched_customer_ids")
             || state.webhooks.selected("event.unmatched_event"))
@@ -271,18 +293,34 @@ fn batch(
         crate::alerts::producers::unmatched(state, &pending)?;
     }
     for (slot, row) in pending {
-        sequence = sequence
-            .checked_add(1)
-            .context("Event sequence exhausted")?;
+        sequence += 1;
         let mut report = json!({"body":row,"received_at":now,"sequence":sequence});
         if let Some(id) = backfill {
             report["backfill_id"] = json!(id);
+        } else if queued {
+            report["input_revision"] = json!(revision);
         }
         state.resources.insert(slot, report);
     }
     state.resources.insert(SEQUENCE.into(), json!(sequence));
     if let Some(id) = backfill {
         backfills::count(state, id, added);
+    } else if queued {
+        let correlation = match source {
+            Source::S3(version) => version.to_owned(),
+            _ => state.allocate("usage")?,
+        };
+        state.schedule_with_input(
+            now,
+            0,
+            &correlation,
+            None,
+            JobKind::Metering { rows: added },
+            StageInput {
+                cause,
+                input_revision: revision,
+            },
+        )?;
     } else if added > 0 {
         projection::invalidate(state)?;
     }

@@ -12,17 +12,18 @@ const pretty = text => text.replace(/[._]/g, ' ').replace(/^./, c => c.toUpperCa
 export const name = kind => labels[kind] ?? pretty(kind);
 const plan = e => e?.plan_name ?? e?.plan_id;
 const proposed = e => e?.proposed_plan_name ?? e?.proposed_plan_id;
-function amount(n, unit) {
+export function amount(n, unit) {
   if (n == null) return null;
   // Only inflect the monitor's built-in labels. Preserve custom meter names,
   // currency codes and the exact quantity supplied by the stream.
   if (['units', 'credits'].includes(unit) && /^[+−-]?1(\.0+)?$/.test(n)) unit = unit.slice(0, -1);
   return unit == null ? String(n) : n + ' ' + unit;
 }
-const zero = n => /^[+-]?0+(\.0+)?$/.test(n);
-const delta = (n, unit) => n == null ? null : amount(
+export const zero = n => /^[+-]?0+(\.0+)?$/.test(n);
+export const delta = (n, unit) => n == null ? null : amount(
   String(n).replace(/^-/, '−').replace(/^(?=\d)/, zero(n) ? '' : '+'), unit);
 const pending = e => e.confirmed === false;
+export const usageRequest = e => e.type === 'request' && ['/ingest', '/events/search'].includes(e.path);
 const search = e => e.path === '/events/search' && Number.isSafeInteger(e.matches);
 const matches = e => e.matches + (e.matches === 1 ? ' event' : ' events');
 const period = e => [e?.period_start, e?.period_end].filter(Boolean).map(dateTime).join(' to ');
@@ -33,8 +34,14 @@ const raw = e => e.metric_id === 'reported.units';
 export const meter = e => raw(e) ? 'Reported usage' : e.name || e.metric_id || e.id;
 
 function effect({kind, entity: e, delta: change}) {
+  if (e.type === 'job') return [e.outcome || e.transition, 'Attempt ' + e.attempt];
   if (e.deleted) return ['Removed'];
   switch (e.type) {
+    case 'queue': return [e.pending + ' pending', e.active + ' active'];
+    case 'delivery': return [e.http_status ? 'HTTP ' + e.http_status : e.outcome || e.status,
+      e.attempt ? 'Attempt ' + e.attempt : null];
+    case 'threshold': return [amount(e.threshold, e.currency), alertState(e)];
+    case 'overage': return [amount(e.amount, e.currency), e.status];
     case 'request':
       if (search(e)) return [matches(e), e.deprecated ? 'Deprecated' : amount(e.quantity, e.unit) ?? 'Returned'];
       return ['HTTP ' + e.status, ['request.replayed', 'request.duplicate'].includes(kind)
@@ -57,6 +64,9 @@ function effect({kind, entity: e, delta: change}) {
 
 function subject(e) {
   switch (e.type) {
+    case 'job': return pretty(e.stage);
+    case 'queue': return 'Whole run';
+    case 'delivery': return e.event_type || e.event_id;
     case 'request': return [e.method, e.path].filter(Boolean).join(' ') || e.source;
     case 'meter': return meter(e);
     case 'usage': return [e.event_name, e.id].join(' / ');
@@ -81,15 +91,72 @@ export function activityRow({frame}) {
 function related(a, b) {
   if (a.sequence === b.sequence) return false;
   const x = a.entity, y = b.entity;
+  const signed = e => e.type === 'delivery' || e.type === 'job' && e.endpoint_id;
+  if (signed(x) && signed(y)) return x.event_id === y.event_id && x.endpoint_id === y.endpoint_id;
+  if ((signed(x) || signed(y)) && (x.type === 'usage' || y.type === 'usage' || usageRequest(x) || usageRequest(y))) {
+    return false;
+  }
   return (a.correlation_id && a.correlation_id === b.correlation_id
       && a.correlation_type === b.correlation_type)
+    || (x.type === 'job' && (x.id === b.causation_id || y.type === 'job' && x.id === y.id))
+    || (y.type === 'job' && y.id === a.causation_id)
     || (invoice(x) && invoice(x) === invoice(y))
     || (x.type === 'subscription' && y.type === 'subscription' && x.id === y.id)
-    || (x.type === 'usage' && x.id === y.event_id)
-    || (y.type === 'usage' && y.id === x.event_id);
+    || (x.type === 'usage' && usageRequest(y) && x.id === y.event_id)
+    || (y.type === 'usage' && usageRequest(x) && y.id === x.event_id);
 }
 
-export function eventDetail(frame, history, select) {
+export const alertState = e => !e.enabled ? 'Disabled' : e.in_alert == null ? 'Awaiting evaluation'
+  : e.in_alert ? 'In alert' : 'Armed';
+
+const identifier = id => id ? el('code', 'identifier', id) : null;
+const webhookFields = e => [
+  ['Event type', identifier(e.event_type)], ['Event', identifier(e.event_id)], ['Endpoint', identifier(e.endpoint_id)],
+];
+
+export function workFields(e, worker) {
+  switch (e.type) {
+    case 'credit': return [['Available', amount(e.balance, e.currency)], ['Ledger entry', e.ledger_entry_id]];
+    case 'payment': return [['Attempt', e.status], ['Amount', amount(e.amount, e.currency)], ['Invoice', e.invoice_id]];
+    case 'queue': return [['Pending', e.pending], ['Ready', e.ready], ['Active', e.active],
+      ['Worker capacity', e.workers?.capacity], ['Held before commit', e.workers?.held],
+      ['Shutting down', e.workers?.stopping ? 'Yes' : null],
+      ['Paused stages', e.paused.join(', ') || 'None'], ['Exhausted', e.exhausted],
+      ['Stage sequence', e.event_sequence],
+      ...Object.entries(e.revisions || {}).map(([stage, n]) => [pretty(stage) + ' revision', n])];
+    case 'job': return [['Stage', pretty(e.stage)], ['Worker', worker], ['Source', e.cause],
+      ['Attempt', e.attempt], ['Transition', e.transition], ['Outcome', e.outcome],
+      ['Input revision', e.input_revision], ['Usage revision', e.usage_revision], ['Observation', e.observation],
+      ['Enqueued', dateTime(e.enqueued_at)], ['Stage delay', amount(e.delay_seconds, 'virtual s')],
+      ['Due', dateTime(e.due)], ['Observed', dateTime(e.at)], ['Virtual wait', amount(e.wait_ms, 'ms')],
+      ['Virtual lag', amount(e.lag_ms, 'ms')], ['Trace ID', identifier(e.trace_id)], ['Correlation ID', identifier(e.correlation_id)],
+      ['Job', identifier(e.id)], ['Insertion sequence', e.sequence], ['Parent', identifier(e.parent)],
+      ...webhookFields(e)];
+    case 'delivery': return [['Status', e.status], ['Last attempt', e.attempt || null],
+      ['Outcome', e.outcome], ['HTTP status', e.http_status],
+      ['Observed', dateTime(e.at)], ['Next attempt', e.next_attempt], ['Due', dateTime(e.due)],
+      ['Trace ID', identifier(e.trace_id)], ...webhookFields(e), ['Job', identifier(e.job_id)]];
+    case 'threshold': return [['Alert', e.alert_id], ['Below', amount(e.threshold, e.currency)],
+      ['State', alertState(e)]];
+    case 'overage': return [['Status', e.status], ['Target date', dateTime(e.target_date)],
+      ['Invoice', e.invoice_id], ['Line', e.line_id],
+      ['Adjusted subtotal', amount(e.adjusted_subtotal, e.pricing_unit)],
+      ['Applied', amount(e.credits_applied, e.pricing_unit)], ['Uncovered', amount(e.amount, e.currency)]];
+    default: return [];
+  }
+}
+
+function activityLabel(f) {
+  const e = f.entity;
+  if (search(e)) return 'Event search';
+  if (e.type === 'job') return name(f.kind) + ' / ' + pretty(e.stage) + ' / Attempt ' + e.attempt;
+  if (e.type === 'delivery' && e.attempt) {
+    return name(f.kind) + ' / Attempt ' + e.attempt + ' / ' + (e.http_status ? 'HTTP ' + e.http_status : e.outcome);
+  }
+  return name(f.kind);
+}
+
+export function eventDetail(frame, history, select, worker) {
   const {entity: e, previous: p, kind, delta: change, time, sequence} = frame;
   const values = {
     meter: [
@@ -99,7 +166,7 @@ export function eventDetail(frame, history, select) {
       ['Total', pending(e) ? 'Recalculation pending' : amount(e.quantity, e.unit)],
       ['Closed period', kind === 'meter.rollover' ? period(p) : null],
     ],
-    usage: [['Event', e.event_name], ['Occurred', dateTime(e.timestamp)],
+    usage: [['Event', e.event_name], ['Input revision', e.input_revision], ['Occurred', dateTime(e.timestamp)],
       ['Previous', amount(p?.quantity, p?.unit)], ['Reported', amount(e.quantity, e.unit)]],
     credit: [['Pool', e.currency ?? e.id], ['Eligible blocks', e.eligible_blocks?.join(', ') || null],
       ['Previous', amount(p?.balance, e.currency)],
@@ -107,7 +174,6 @@ export function eventDetail(frame, history, select) {
       ['Ledger entry', e.ledger_entry_id]],
     invoice: [['Status', e.status], ['Total', amount(e.total, e.currency)], [closed(e) ? 'Historical due' : 'Due', amount(e.amount_due, e.currency)],
       ['Change in due', delta(change, e.currency)]],
-    payment: [['Attempt', e.status], ['Amount', amount(e.amount, e.currency)], ['Invoice', e.invoice_id]],
     subscription: [['Previous', plan(p)], ['Current', plan(e)], ['Proposed', proposed(e)],
       ['Canceled', kind === 'subscription.canceled' ? proposed(p) : null],
       ['Effective', dateTime(kind === 'subscription.applied' ? e.active_since : e.effective_date || p?.effective_date)]],
@@ -128,25 +194,35 @@ export function eventDetail(frame, history, select) {
         .filter(Boolean).join(' / '), () => select(read), 'readback plain')]);
     else values.request.push(['Event search', 'No linked read observed']);
   }
+  const fields = values[e.type] || workFields(e, worker);
   // A payment amount is an attempted collection, not proof of a ledger debit.
   if (e.type === 'payment' || e.type === 'invoice') {
     const effects = links.filter(f => f.entity.type === 'credit' && f.delta != null
       && frame.causation_id && f.causation_id === frame.causation_id
       && f.entity.customer_id === e.customer_id);
     for (const other of effects) {
-      values[e.type].push(['Credit change #' + other.sequence, delta(other.delta, other.entity.currency)]);
+      fields.push(['Credit change #' + other.sequence, delta(other.delta, other.entity.currency)]);
     }
-    if (!effects.length) values[e.type].push(['Credit change', 'None observed']);
+    if (!effects.length) fields.push(['Credit change', 'None observed']);
   }
+  // A retry can already be enqueued by the time the previous acknowledgement
+  // appears. Never link its result to that new attempt of the same job.
+  const cause = frame.causation_id && history.findLast(other => other.sequence < sequence
+    && ['request', 'job'].includes(other.entity.type) && other.entity.id === frame.causation_id
+    && (e.type !== 'delivery' || !e.attempt || other.entity.id !== e.job_id
+      || other.entity.attempt === e.attempt && other.entity.endpoint_id === e.endpoint_id));
+  if (cause) fields.push(['Cause', button('#' + cause.sequence + ' ' + activityLabel(cause),
+    () => select(cause), 'readback plain')]);
+  if (frame.trace_id && !e.trace_id) fields.push(['Trace ID', identifier(frame.trace_id)]);
+  if (frame.correlation_id && !e.correlation_id) fields.push(['Correlation ID', identifier(frame.correlation_id)]);
   const content = el('div', 'selection',
     el('div', 'line', el('h2', '', name(kind)), el('span', '', '#' + sequence)),
-    el('p', 'meta', dateTime(time)), pairs(values[e.type] || []),
+    el('p', 'meta', dateTime(time)), pairs(fields),
     source('Stream event', frame));
   if (links.length) {
     content.append(el('h3', '', 'Related activity'));
     for (const other of links) {
-      const label = search(other.entity) ? 'Event search' : name(other.kind);
-      content.append(button('#' + other.sequence + '  ' + label, () => select(other), 'related plain'));
+      content.append(button('#' + other.sequence + '  ' + activityLabel(other), () => select(other), 'related plain'));
     }
   }
   return content;

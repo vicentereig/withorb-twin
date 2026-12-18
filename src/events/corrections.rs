@@ -183,6 +183,17 @@ pub(super) fn correct(input: &Input, state: &mut State) -> Result<Reply> {
         return Ok(constraint("Customer correction quota exhausted"));
     }
     let key = slot(event.report);
+    // A waiting report's first publication will include the correction.
+    let visible = projection::visible(state, event.report);
+    if visible {
+        if state.is_queued() {
+            change["before"] = projection::before_correction(state, event.report)?;
+        }
+        let revision = projection::invalidate(state)?;
+        if state.is_queued() {
+            change["version"] = json!(revision);
+        }
+    }
     state
         .resources
         .entry(key)
@@ -190,6 +201,5 @@ pub(super) fn correct(input: &Input, state: &mut State) -> Result<Reply> {
         .as_array_mut()
         .unwrap()
         .push(change);
-    projection::invalidate(state)?;
     Ok(success)
 }

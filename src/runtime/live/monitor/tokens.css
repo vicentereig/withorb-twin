@@ -15,9 +15,9 @@
   --color-accent: oklch(45% .132 34);
   --color-accent-ink: oklch(98% .009 84);
   --color-focus: oklch(48% .18 34);
-  --color-selection: oklch(92.6% .038 47);
-  --color-error: oklch(42% .165 26);
-  --color-success: oklch(38% .065 152);
+  --color-selection: oklch(94.4% .022 47);
+  --color-error: oklch(38% .145 14);
+  --color-stale: oklch(50% .014 58);
   --font-display: system-ui, sans-serif;
   --font-body: var(--font-display);
   --font-outlier: ui-monospace, monospace;
@@ -25,4 +25,20 @@
   --dur-micro: 120ms;
   --ease-out: cubic-bezier(.16, 1, .3, 1);
   --row-grid: 7rem minmax(0, 1fr) minmax(7rem, 26%);
+}
+:root {
+  --color-empty: oklch(93.8% .010 80);
+  --color-clear: transparent;
+  --color-dot-wash: color-mix(in oklab, var(--color-ink) 6%, transparent);
+  --color-accent-wash: color-mix(in oklab, var(--color-accent) 11%, transparent);
+  --color-hatch-ink: color-mix(in oklab, var(--color-ink) 28%, transparent);
+  --color-hatch-accent: color-mix(in oklab, var(--color-accent) 50%, transparent);
+  --color-line-soft: color-mix(in oklab, var(--color-accent) 78%, transparent);
+  --color-backdrop: color-mix(in srgb, var(--color-ink) 35%, var(--color-clear));
+  --hatch: repeating-linear-gradient(120deg, var(--color-clear) 0 4.5px, var(--color-hatch-ink) 4.5px 5.25px);
+  --hatch-active: repeating-linear-gradient(120deg, var(--color-clear) 0 4.5px, var(--color-hatch-accent) 4.5px 5.25px);
+  --text-reading: 4rem;
+  --text-reading-lg: 4.75rem;
+  --text-cash: 1.85rem;
+  --text-cash-lg: 2.5rem;
 }

@@ -71,7 +71,7 @@ pub(super) fn evaluate(
             .checked_add_signed(chrono::TimeDelta::nanoseconds(1))
             .context("clock")?
             .min(w.1);
-        for c in through(state, sub, definitions, end)? {
+        for c in through(state, sub, definitions, end, crate::runtime::Stage::Alert)? {
             if c.period_start == w.0
                 && c.eligible
                 && let Some(id) = c.license_id

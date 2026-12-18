@@ -1,7 +1,7 @@
 use super::*;
 use orb_twin::{events, runtime::State};
 
-fn snapshot(db: &Path) -> State {
+pub(super) fn snapshot(db: &Path) -> State {
     let sql = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap();
     let bytes: Vec<u8> = sql
@@ -12,7 +12,7 @@ fn snapshot(db: &Path) -> State {
 
 // Count every failure object in the live snapshot, then read the actual
 // contents through the fixture endpoint. Keep version IDs to detect rewrites.
-fn letters(s: &Store, db: &Path) -> Vec<(String, Value)> {
+pub(super) fn letters(s: &Store, db: &Path) -> Vec<(String, Value)> {
     let state = serde_json::to_value(snapshot(db)).unwrap();
     state["storage"]["current"]
         .as_object()
@@ -29,7 +29,7 @@ fn letters(s: &Store, db: &Path) -> Vec<(String, Value)> {
         .collect()
 }
 
-fn effective(db: &Path) -> Vec<Value> {
+pub(super) fn effective(db: &Path) -> Vec<Value> {
     events::effective(&snapshot(db))
         .unwrap()
         .into_iter()
@@ -37,11 +37,11 @@ fn effective(db: &Path) -> Vec<Value> {
         .collect()
 }
 
-fn arrange(s: &Store, operation: &str, outcomes: Value) {
+pub(super) fn arrange(s: &Store, operation: &str, outcomes: Value) {
     s.c.ok(json!({"op":"arrange","operation":operation,"outcomes":outcomes}));
 }
 
-fn advance(s: &Store, to: &str) -> Value {
+pub(super) fn advance(s: &Store, to: &str) -> Value {
     s.c.ok(json!({"op":"advance","to":to}))
 }
 

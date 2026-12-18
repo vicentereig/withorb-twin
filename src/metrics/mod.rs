@@ -6,6 +6,33 @@ pub mod query;
 mod usage;
 pub(crate) use usage::{current_meters, metric_quantity};
 
+/// Materialize the same cumulative quantities as the default usage query.
+/// A custom period or grouping still reads the published report membership.
+pub(crate) fn quantities(state: &State, providers: &BTreeMap<String, Value>) -> Result<Value> {
+    let reports = crate::events::effective(state)?;
+    let mut ids = state
+        .resources
+        .keys()
+        .filter_map(|k| k.strip_prefix(crate::subscriptions::PREFIX))
+        .collect::<BTreeSet<_>>();
+    if let Some(timelines) = providers
+        .get("metrics")
+        .and_then(|m| m["timelines"].as_object())
+    {
+        ids.extend(timelines.keys().map(String::as_str));
+    }
+    let mut quantities = BTreeMap::new();
+    for id in ids {
+        for row in current_meters(state, providers, id, &reports)? {
+            quantities.insert(
+                row["id"].as_str().unwrap().to_owned(),
+                row["quantity"].clone(),
+            );
+        }
+    }
+    Ok(json!(quantities))
+}
+
 use crate::{
     http::{Input, Reply, Routes, json, problem, validation},
     runtime::{Instant, State},

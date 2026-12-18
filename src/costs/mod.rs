@@ -110,7 +110,7 @@ fn reports<'a>(state: &'a State, subs: &[Subscription]) -> Result<Vec<Row<'a>>> 
     // Reuse the ID only within this snapshot so an alias change on the next
     // request still changes attribution (and the cost cache revision).
     let mut resolved = BTreeMap::new();
-    for event in events::effective(state)? {
+    for event in events::for_stage(state, crate::runtime::Stage::Rating)? {
         let key = (
             event["customer_id"].as_str(),
             event["external_customer_id"].as_str(),

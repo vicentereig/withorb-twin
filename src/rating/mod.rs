@@ -3,6 +3,8 @@
 mod adjustments;
 mod evaluation;
 mod models;
+mod queued;
+pub(crate) use queued::{calculate, consumed, install, prepared};
 mod simulation;
 pub use adjustments::{Line, adjust, convert, price_type_filter, validate_price_type_filters};
 pub(crate) use adjustments::{adjust_on_invoice, matches_filters};

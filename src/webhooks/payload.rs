@@ -94,6 +94,32 @@ pub fn publish(state: &mut State, correlation: &str, wire: &str, fields: Value) 
     enqueue(state, correlation, wire, fields, json!({}))
 }
 
+impl State {
+    // Inline snapshots predate queued outbox metadata. Only read the frozen,
+    // validated rendering. Ignore custom fixture names and arbitrary properties.
+    pub(crate) fn signed_metadata(&self, id: &str, bodies: &Value) -> Option<(Value, Value)> {
+        let fields: Value = serde_json::from_str(bodies["expanded"].as_str()?).ok()?;
+        let wire = fields["type"].as_str()?;
+        if fields["id"] != id
+            || fields["payload_style"] != "expanded"
+            || !catalog().ok()?.types.contains(wire)
+        {
+            return None;
+        }
+        let resource = match wire.split_once('.')?.0 {
+            "customer" => &fields["customer"]["id"],
+            "invoice" | "sales_order" => &fields["invoice"]["customer"]["id"],
+            "subscription" => &fields["subscription"]["customer"]["id"],
+            "backfill" => &fields["backfill"]["customer_id"],
+            _ => &Value::Null,
+        };
+        let owner = resource
+            .as_str()
+            .filter(|id| crate::customers::resolve(self, Some(id), None).is_some());
+        Some((json!(wire), json!(owner)))
+    }
+}
+
 /// Preserve the original domain intent. Registered destinations share its
 /// outbox slot and event ID, with each rendering frozen at commit.
 pub(crate) fn publish_intent(
@@ -166,6 +192,20 @@ fn enqueue(
         .filter(|e| e.enabled && e.enabled_event_types.iter().any(|name| name == wire))
         .map(|e| (e.id.clone(), e.payload_style.clone()))
         .collect();
-    state.queue_webhooks(&id, correlation, bodies, targets)?;
+    // Freeze only catalog types and verified local IDs for queued inspection.
+    // Fixture event names and identifiers in arbitrary properties are untrusted.
+    let event_type = (state.is_queued() && !extra).then_some(wire);
+    let customer_id = event_type.and_then(|_| {
+        [
+            "/customer/id",
+            "/invoice/customer/id",
+            "/subscription/customer/id",
+            "/backfill/customer_id",
+        ]
+        .into_iter()
+        .find_map(|path| fields.pointer(path)?.as_str())
+        .filter(|id| crate::customers::resolve(state, Some(id), None).is_some())
+    });
+    state.queue_webhooks(&id, correlation, bodies, targets, event_type, customer_id)?;
     Ok(id)
 }

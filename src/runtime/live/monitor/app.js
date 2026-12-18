@@ -1,6 +1,7 @@
 import {observe} from './stream.js';
-import {activityRow, customerState, eventDetail, meter, name} from './billing.js';
+import {activityRow, customerState, eventDetail, meter, name, usageRequest} from './billing.js';
 import {savedRuns} from './saved.js';
+import {instrument, closeInspection} from './instrument.js';
 import {$, button, dateTime, el, narrow, navigate, options, params, reveal, rows} from './ui.js';
 
 const feed = $('#feed');
@@ -31,7 +32,7 @@ function back() {
 }
 document.querySelectorAll('.back').forEach(b => b.onclick = back);
 window.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && narrow() && params().has('detail')) back();
+  if (e.key === 'Escape' && !$('#inspection').open && narrow() && params().has('detail')) back();
 });
 window.addEventListener('popstate', () => {
   render();
@@ -43,9 +44,12 @@ for (const mode of ['live', 'saved']) {
   $('#' + mode + '-link').onclick = event => {
     if (event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
-    if (saved() === (mode === 'saved')) return;
-    history.pushState({}, '', saved() ? liveURL : savedURL);
-    render();
+    if (saved() !== (mode === 'saved')) {
+      history.pushState({}, '', saved() ? liveURL : savedURL);
+      render();
+    }
+    if (!saved() && params().has('detail')) change({detail: null});
+    window.scrollTo(0, 0);
   };
 }
 
@@ -57,9 +61,11 @@ function render() {
   $('#live-link').setAttribute('aria-current', String(!file));
   $('#saved-link').setAttribute('aria-current', String(file));
   $('#scope').hidden = $('.signal').hidden = file;
+  $('#log-link').hidden = file;
   document.title = (file ? 'Saved runs' : 'Billing activity') + ' | Orb Twin';
   document.body.classList.toggle('inspecting', q.has('detail'));
   if (file) {
+    closeInspection();
     savedURL = '?' + q;
     renderSaved();
   } else {
@@ -90,6 +96,9 @@ $('#more').onclick = () => {
   const open = $('#filters').classList.toggle('expanded');
   $('#more').setAttribute('aria-expanded', open);
 };
+$('#log-link').onclick = () => {
+  if (narrow() && params().has('detail')) change({detail: null});
+};
 
 function filterValues(entities, q) {
   const choices = {
@@ -117,6 +126,13 @@ function filterValues(entities, q) {
   return values;
 }
 
+function dated(target, text) {
+  if (target.textContent === text) return;
+  const [prefix, tick, suffix] = text.split(/(\d{2}:\d{2}:\d{2} UTC)/);
+  if (tick) target.replaceChildren(prefix, el('span', 'utc', tick), suffix);
+  else target.textContent = text;
+}
+
 function status() {
   const {phase, paused, reason, data, unseen} = latest;
   const live = phase === 'Live';
@@ -124,7 +140,11 @@ function status() {
   const auth = reason === 'unauthorized' || reason === 'scope';
   const connection = live && paused ? 'Paused' : phase;
   if ($('#status').textContent !== connection) $('#status').textContent = connection;
-  $('#status').classList.toggle('warning', !live || paused);
+  $('#status').classList.toggle('warning', !live);
+  $('#status').classList.toggle('held', live && paused);
+  const freshness = !data ? '' : !live ? 'stale' : paused ? 'held' : '';
+  if (freshness) $('#live').dataset.freshness = freshness;
+  else delete $('#live').dataset.freshness;
   $('#notice').hidden = live && !reset || phase === 'Connecting' && !reason;
   $('#auth').hidden = !auth;
   $('#retry').hidden = auth || phase === 'Catching up';
@@ -134,14 +154,15 @@ function status() {
     : auth ? 'Check the run and enter its local key.'
     : reason === 'uninitialized' ? 'Initialize the run to start streaming.'
     : reason === 'unavailable' ? 'Live data unavailable. Any displayed figures are stale. Retrying…'
-    : data ? 'Figures are stale until the stream catches up.'
+    : data ? 'Figures are stale. Last seen ' + dateTime(data.time) + '.'
     : reset ? 'Previous state cleared. Waiting for a fresh snapshot.' : 'Waiting for the local twin.';
-  if ($('#message').textContent !== message) $('#message').textContent = message;
+  dated($('#message'), message);
   $('#scope').textContent = data ? 'Local run ' + [data.scope.run, data.scope.account, data.scope.mode].join(' / ') : '';
-  $('#clock').textContent = data ? 'Virtual time  ' + dateTime(data.time) : 'Waiting for the virtual clock';
+  dated($('#clock'), data ? (live ? 'Virtual time  ' : 'Last virtual time  ') + dateTime(data.time)
+    : 'Waiting for the virtual clock');
   $('#pause').disabled = !data;
   $('#pause svg').toggleAttribute('hidden', paused);
-  $('#pause span').textContent = paused ? (unseen ? 'Catch up (' + unseen + ')' : 'Resume') : 'Pause';
+  $('#pause span').textContent = paused ? (unseen ? 'Catch up (' + unseen + ')' : 'Resume view') : 'Pause view';
   $('#pause').classList.toggle('primary', paused);
 }
 
@@ -167,6 +188,7 @@ function renderLive() {
     document.body.classList.remove('inspecting');
   }
   if (generation !== data?.generation) {
+    closeInspection();
     generation = data?.generation;
     pinned = null;
     feed.replaceChildren();
@@ -185,7 +207,9 @@ function renderLive() {
   // that exact entity, never through timestamp proximity or plan name.
   const owner = e => {
     if (e.customer_id) return e.customer_id;
-    for (const [type, id] of [['invoice', e.invoice_id], ['usage', e.event_id], ['subscription', e.subscription_id]]) {
+    // Signed webhook IDs and user-supplied report IDs occupy different namespaces.
+    const report = usageRequest(e) && e.event_id;
+    for (const [type, id] of [['invoice', e.invoice_id], ['usage', report], ['subscription', e.subscription_id]]) {
       if (!id) continue;
       const entity = data.entities.get(JSON.stringify([type, id]));
       if (entity?.customer_id) return entity.customer_id;
@@ -205,14 +229,19 @@ function renderLive() {
     phase === 'Connecting' ? 'Loading activity…' : 'No snapshot available.'));
   else if (!$('#clear').disabled) empty.append(el('h2', '', 'No matching activity'),
     button('Clear filters', () => $('#clear').click()));
-  else empty.append(el('h2', '', 'Waiting for activity'),
-    el('p', 'hint', 'Send a request to this twin from another terminal.'),
-    el('code', '', location.origin + '/v1'), button('Inspect saved usage', () => $('#saved-link').click()));
+  else empty.append(el('p', 'hint', 'Waiting for activity'));
   rows(feed, filtered.slice().reverse().map(frame => ({id: frame.sequence, frame})),
     pinned?.sequence, activityRow, empty);
   const customer = f.customer || (pinned && owner(pinned.entity))
     || filtered.findLast(item => item.entity.customer_id)?.entity.customer_id
     || entities.find(e => e.customer_id)?.customer_id;
+  const alias = entities.find(e => e.type === 'customer' && e.customer_id === customer)?.external_customer_id;
+  const idle = !!data && !history.length && !customer && $('#clear').disabled;
+  $('#activity').classList.toggle('idle', idle);
+  $('#filters').hidden = idle;
+  $('#subject').textContent = data && customer ? alias || customer : 'Billing activity';
+  if (data && customer) $('#subject').prepend(el('span', 'customer-label', 'Customer '));
+  instrument(latest, customer, f, change, owner);
   if (customer && !filtered.length) {
     empty.append(button('View customer', () => change({detail: 1}), 'mobile plain'));
   }

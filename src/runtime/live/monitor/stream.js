@@ -5,6 +5,41 @@ const idOf = e => JSON.stringify([e.type, e.id]);
 const validEntity = e => typeof e?.id === 'string' && typeof e.type === 'string';
 const sameScope = (a, b) => ['run', 'account', 'mode'].every(k => a[k] === b[k]);
 
+// Keep job entities identical to their activity frames for pinned evidence.
+// A logical ID can survive a retry, so match the exact insertion sequence.
+export function workerPhase(queue, job) {
+  return queue?.workers?.claims.find(c => c.sequence === job.sequence && c.stage === job.stage)?.phase ?? null;
+}
+
+// Current evidence only. Never infer a charge from incoming units or an
+// acknowledgement from an alert crossing. Unassigned jobs are scope-wide.
+export function progress(data, customerId) {
+  const result = {queue: null, jobs: [], inputs: [], meters: [], credits: [], thresholds: [], overages: [], deliveries: []};
+  if (!data) return result;
+  for (const e of data.entities.values()) {
+    if (e.type === 'queue') result.queue = e;
+    if (e.type === 'job' && (!customerId || !e.customer_id || e.customer_id === customerId)) {
+      result.jobs.push(e);
+    }
+    if (customerId && e.customer_id !== customerId) continue;
+    switch (e.type) {
+      case 'usage': result.inputs.push(e); break;
+      case 'meter':
+        if (e.confirmed && e.metric_id !== 'reported.units') result.meters.push(e);
+        break;
+      case 'credit': result.credits.push(e); break;
+      case 'threshold': result.thresholds.push(e); break;
+      case 'overage': result.overages.push(e); break;
+      case 'delivery': result.deliveries.push(e); break;
+    }
+  }
+  // Keep the new cycle's committed preview ahead of historical lines.
+  result.overages.sort((a, b) => Number(b.status === 'upcoming') - Number(a.status === 'upcoming'));
+  result.jobs.sort((a, b) => Date.parse(a.due) - Date.parse(b.due)
+    || a.priority - b.priority || a.sequence - b.sequence);
+  return result;
+}
+
 export function applyFrame(current, frame) {
   const {generation, sequence, scope, time, type} = frame;
   if (typeof generation !== 'string' || !generation || !Number.isSafeInteger(sequence) || sequence < 0
@@ -19,8 +54,12 @@ export function applyFrame(current, frame) {
       && f.sequence === sequence - frame.activity.length + index + 1)) {
       throw Error('Invalid snapshot');
     }
+    const eventSequence = frame.entities.find(e => e.type === 'queue')?.event_sequence;
+    if (eventSequence != null && (!Number.isSafeInteger(eventSequence) || eventSequence < 0)) {
+      throw Error('Invalid queue sequence');
+    }
     return {
-      generation, sequence, scope, time,
+      generation, sequence, scope, time, eventSequence,
       entities: new Map(frame.entities.map(e => [idOf(e), e])),
       activity: frame.activity.slice(-historyLimit),
     };
@@ -32,6 +71,21 @@ export function applyFrame(current, frame) {
   if (sequence !== current.sequence + 1) throw Error('Missing event');
 
   const e = frame.entity;
+  // The job log and socket have independent sequence spaces. Replay may
+  // stop between a transition and the queue summary from the same commit.
+  if (frame.kind === 'job.attribution') {
+    const prior = current.entities.get(idOf(e));
+    if (e.type !== 'job' || !prior || e.deleted || frame.event_sequence != null
+        || e.sequence !== prior.sequence || e.transition !== prior.transition) {
+      throw Error('Unknown job attribution');
+    }
+  } else if (e.type === 'job') {
+    if (!Number.isSafeInteger(frame.event_sequence) || frame.event_sequence !== current.eventSequence + 1) {
+      throw Error('Missing job transition');
+    }
+    current.eventSequence = frame.event_sequence;
+  }
+  if (e.type === 'queue' && e.event_sequence !== current.eventSequence) throw Error('Queue gap');
   if (e.deleted) current.entities.delete(idOf(e));
   else if (e.type !== 'request') current.entities.set(idOf(e), e);
   current.activity.push(frame);
@@ -96,6 +150,7 @@ export function observe(update) {
         if (frame.type === 'resnapshot_required') return reset(frame.reason);
         if (frame.type === 'error') return disconnected(frame.reason);
         current = applyFrame(current, frame);
+        if (frame.type === 'snapshot') frozen = null;
       } catch {
         return reset('gap');
       }

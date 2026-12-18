@@ -169,6 +169,25 @@ impl Twin {
         }
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn terminate(&mut self) {
+        let child = &mut self._process.0;
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            child
+                .wait_timeout(START_LIMIT)
+                .unwrap()
+                .expect("shutdown hung")
+                .success()
+        );
+    }
+
     pub fn call(&self, path: &str, options: Options<'_>) -> Reply {
         request(self.startup["baseUrl"].as_str().unwrap(), path, options).unwrap()
     }

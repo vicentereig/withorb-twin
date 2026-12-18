@@ -67,6 +67,8 @@ struct Alert {
     #[serde(default)]
     inherited: BTreeMap<String, Instant>,
     previous: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed: Option<String>,
     deleted_at: Option<Instant>,
 }
 
@@ -271,6 +273,58 @@ pub fn reconcile(
     providers: &Providers,
     grace: &BTreeMap<String, u32>,
 ) -> Result<()> {
+    if state.is_queued() {
+        return state.observe_alerts(None);
+    }
+    evaluate_all(state, providers, grace, None)
+}
+
+/// Record each committed edge, including a recovery while evaluation is
+/// paused. Never derive the starting balance from a later ledger snapshot.
+pub(crate) fn observe(state: &mut State) -> Result<serde_json::Map<String, Value>> {
+    let mut changes = serde_json::Map::new();
+    let mut subscription = false;
+    for mut a in all(state)? {
+        if a.wire["customer"].is_null() {
+            subscription = true;
+            continue;
+        }
+        let next = text(&evaluate::total(state, &a)?);
+        let prior = a.observed.as_ref().or(a.previous.as_ref()).unwrap_or(&next);
+        if prior != &next {
+            changes.insert(
+                a.owner()?.to_owned(),
+                json!({"from":prior, "to":next, "enabled":a.wire["enabled"]}),
+            );
+            a.observed = Some(next);
+            a.save(state)?;
+        }
+    }
+    if subscription {
+        changes.insert("subscriptions".into(), Value::Bool(true));
+    }
+    Ok(changes)
+}
+
+pub(crate) fn evaluate_observed(
+    state: &mut State,
+    runtime: &crate::runtime::Runtime,
+    changes: &Value,
+) -> Result<()> {
+    evaluate_all(
+        state,
+        runtime.providers(),
+        runtime.grace_seconds(),
+        Some(changes),
+    )
+}
+
+fn evaluate_all(
+    state: &mut State,
+    providers: &Providers,
+    grace: &BTreeMap<String, u32>,
+    changes: Option<&Value>,
+) -> Result<()> {
     let mut alerts = all(state)?;
     if alerts.is_empty() {
         return Ok(());
@@ -281,7 +335,14 @@ pub fn reconcile(
             histories.insert(a.owner()?.to_owned(), std::mem::take(&mut a.instances));
         }
         if !a.wire["customer"].is_null() {
-            evaluate::balance(state, a)?;
+            if let Some(changes) = changes {
+                if let Some(change) = changes.get(a.owner()?) {
+                    a.previous = Some(change["from"].as_str().context("prior balance")?.into());
+                    evaluate::apply(state, a, decimal(&change["to"])?, change["enabled"] == true)?;
+                }
+            } else {
+                evaluate::balance(state, a)?;
+            }
         }
     }
     let ids: Vec<_> = state

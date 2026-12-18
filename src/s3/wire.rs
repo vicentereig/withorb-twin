@@ -152,7 +152,22 @@ fn object(
     let path = format!("{bucket}/{key}");
     match method {
         Method::PUT => {
-            let version = runtime.transaction(|s| put(s, f, bucket, key, &bytes))?;
+            // A successful source PUT promises a durable object version and
+            // notification. Refuse overload before replacing even the old key.
+            const MAX_NOTIFICATIONS: usize = 64;
+            let version = runtime.transaction_if(|s| {
+                if s.is_queued()
+                    && bucket == f.bucket
+                    && key.starts_with(&f.prefix)
+                    && s.storage.messages.len() >= MAX_NOTIFICATIONS
+                {
+                    return Ok((None, false));
+                }
+                Ok((Some(put(s, f, bucket, key, &bytes)?), true))
+            })?;
+            let Some(version) = version else {
+                return Ok(reply(503, ""));
+            };
             Ok(Response::builder()
                 .header("x-amz-version-id", version)
                 .header("etag", format!("\"{}\"", crate::fixture::sha256(&bytes)))

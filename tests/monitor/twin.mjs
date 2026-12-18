@@ -11,10 +11,12 @@ export const cassette = JSON.parse(await readFile('tests/vcr/usage.json', 'utf8'
 export const scope = {run: 'usage', account: 'synthetic', mode: 'test'};
 
 // All API writes come from this second client. The browser only observes.
-export async function twin({controlled = true, outcomes = ['declined', 'succeeded']} = {}) {
+export async function twin({controlled = true, outcomes = ['declined', 'succeeded'], execution, s3, telemetry} = {}) {
   const temp = await mkdtemp(join(tmpdir(), 'orb-monitor-'));
   const args = ['--port', '0'];
   if (controlled) args.push('--control', join(temp, 'ctl'));
+  const traceFile = join(temp, 'telemetry.jsonl');
+  if (telemetry) args.push('--telemetry', traceFile);
   const child = spawn(resolve('target/debug/orb-twin'), args,
     {stdio: ['ignore', 'pipe', 'inherit']});
   const ready = createInterface({input: child.stdout});
@@ -44,8 +46,9 @@ export async function twin({controlled = true, outcomes = ['declined', 'succeede
         conn.destroy();
       }
     }
-    if (controlled) await command('initialize', {revision: 'synthetic-1', settings: {
-      providers: {payments: {outcomes: {pm1: outcomes}},
+    const initialized = controlled && await command('initialize', {revision: 'synthetic-1', settings: {
+      execution,
+      providers: {s3, payments: {outcomes: {pm1: outcomes}},
         stripe: {methods: {legacy: {cus: [
           {external_payment_method_id: 'pm1', payment_method_type: 'card', default: true},
         ]}}}},
@@ -59,7 +62,21 @@ export async function twin({controlled = true, outcomes = ['declined', 'succeede
       return {headers: response.headers, body: text && JSON.parse(text)};
     }
     return {
-      close, command, request, url: new URL('/monitor/', baseUrl).href,
+      close, command, request, control, url: new URL('/monitor/', baseUrl).href,
+      async putReport(event) {
+        const endpoint = initialized.s3.endpoint;
+        assert.match(endpoint, /^http:\/\/127\.0\.0\.1:\d+\//);
+        const reply = await fetch(endpoint + '/' + s3.bucket + '/calls.jsonl', {
+          method: 'PUT', body: JSON.stringify(event), redirect: 'error', signal: AbortSignal.timeout(8000),
+        });
+        assert.equal(reply.status, 200);
+        await reply.arrayBuffer();
+      },
+      async spans() {
+        assert.equal((await command('telemetry_flush')).flushed, true);
+        return (await readFile(traceFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+          .filter(row => row.type === 'span');
+      },
       get: async path => (await request('GET', path)).body,
       create: async (path, body) => (await request('POST', path, body, 201)).body,
       advance: to => command('advance', {to}),

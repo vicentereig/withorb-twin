@@ -54,11 +54,22 @@ async function openMonitor(t, options) {
 
 test('live retry, pause, cursor resume, restore and saved evidence', {timeout: 90000}, async t => {
   const {local, page, text, wait, shoot, errors} = await openMonitor(t);
+  for (const asset of ['index.html', 'app.js', 'billing.js', 'instrument.js', 'stream.js', 'ui.js', 'saved.js',
+    'monitor.css', 'tokens.css', 'base.css', 'usage.json']) {
+    const response = await fetch(local.url + asset, {redirect: 'error'});
+    assert.equal(response.status, 200);
+    const file = await readFile(join('src/runtime/live/monitor', asset), 'utf8');
+    assert.ok(await response.text() === file, 'Rebuild orb-twin to embed the latest ' + asset);
+  }
+  assert.equal(await text('.idle-sheet code'), new URL('/v1', local.url).href);
+  assert.ok(await page.$eval('#filters', n => n.hidden));
+  assert.ok(await page.$eval('#activity .detail', n => !n.getClientRects().length));
   await shoot('empty');
   await local.command('checkpoint', {label: 'empty'});
   await local.step(0);
   await local.step(1);
   await wait('#customer', '7 units');
+  assert.ok(await page.$eval('#filters', n => !n.hidden));
   await page.click('[data-kind="meter.updated"]');
   await page.click('#pause');
   await local.step(2);
@@ -129,6 +140,11 @@ test('live retry, pause, cursor resume, restore and saved evidence', {timeout: 9
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   await wait('#status', 'Disconnected');
   await wait('#notice', 'stale');
+  assert.ok(await page.evaluate(() => {
+    const color = s => getComputedStyle(document.querySelector(s)).color;
+    return ['.reading-line b', '.history h2', '.input b'].every(s => color(s) === color('#instrument')
+      && color(s) !== color('#subject'));
+  }));
   await shoot('stale');
   const {request: upload} = cassette.interactions[1];
   const event = {...upload.body.events[0], idempotency_key: 'second', properties: {units: 2}};
@@ -154,7 +170,6 @@ test('live retry, pause, cursor resume, restore and saved evidence', {timeout: 9
   await page.click('#requests .replay');
   await wait('#evidence', 'idempotent-replayed: true');
   assert.ok(await page.$eval('#saved .back', el => !el.getClientRects().length));
-  await shoot('saved-desktop');
   await page.setViewport(phone);
   await wait('#evidence', 'Upload replay');
   await page.click('#evidence .plain');
@@ -166,6 +181,7 @@ test('live retry, pause, cursor resume, restore and saved evidence', {timeout: 9
   assert.equal(await page.$eval('#requests [aria-current=true]', b => b.dataset.id), '3');
   await page.setViewport(desktop);
   await wait('#evidence', 'Event search');
+  await shoot('saved-desktop');
   assert.deepEqual(JSON.parse(await readFile('src/runtime/live/monitor/usage.json', 'utf8')), cassette);
   const tmp = await mkdtemp(join(tmpdir(), 'orb-ui-evidence-'));
   t.after(() => rm(tmp, {recursive: true, force: true}));
@@ -296,6 +312,7 @@ test('credits, failed attempt, settlement, correction and plan boundary', {timeo
   assert.equal(declined.body.status, 'issued');
   assert.equal(declined.body.payment_attempts[0].succeeded, false);
   await wait('#feed', 'Payment declined');
+  assert.equal(await page.$('.payment'), null);
   await wait('#customer', '10.00 USD due');
   await page.click('[data-kind="payment.declined"]');
   await shoot('declined');
@@ -308,10 +325,23 @@ test('credits, failed attempt, settlement, correction and plan boundary', {timeo
   const pending = (await pay('attempt-two')).body;
   assert.equal(pending.status, 'issued');
   await wait('#feed', 'Payment pending');
+  await wait('.payment', 'Payment pending');
+  assert.equal(await text('.payment small'), pending.amount_due + ' ' + pending.currency);
+  assert.ok(await page.$('.payment .pip.wait'));
+  assert.ok(await page.$('.toolbar-head [name=pool]'));
+  assert.doesNotMatch(await text('#instrument'), /Uncovered amount/);
+  await page.click('.payment');
+  await wait('#proof', invoice.id);
+  await wait('#proof', 'None observed');
+  await page.keyboard.press('Escape');
   assert.match(await text('#event'), /Payment declined/);
   await page.click('[data-kind="payment.pending"]');
   await wait('#event', 'None observed');
   await shoot('pending');
+  await page.setViewport({width: 320, height: 844});
+  await page.click('#live-link');
+  await shoot('phone-pending');
+  await page.setViewport(desktop);
   await page.setOfflineMode(true);
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   await wait('#notice', 'stale');
@@ -325,6 +355,7 @@ test('credits, failed attempt, settlement, correction and plan boundary', {timeo
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await wait('#status', 'Live');
   await wait('#feed', 'Payment succeeded');
+  assert.equal(await page.$('.payment'), null);
   assert.match(await text('#event'), /Payment pending/);
   assert.equal(await page.$$eval('[data-kind="payment.succeeded"]', nodes => nodes.length), 1);
   assert.equal((await get(inv)).status, 'paid');

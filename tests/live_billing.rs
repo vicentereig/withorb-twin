@@ -969,3 +969,8 @@ fn slow_reader_cannot_hold_up_a_second_socket_or_billing_writes() {
         started.elapsed()
     );
 }
+
+#[path = "webhooks/receiver.rs"]
+mod receiver;
+#[path = "live_billing/work.rs"]
+mod work;

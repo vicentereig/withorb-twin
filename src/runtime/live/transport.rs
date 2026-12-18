@@ -50,6 +50,7 @@ fn asset(path: &str) -> Wire {
         ),
         "app.js" => (JS, include_str!("monitor/app.js")),
         "billing.js" => (JS, include_str!("monitor/billing.js")),
+        "instrument.js" => (JS, include_str!("monitor/instrument.js")),
         "saved.js" => (JS, include_str!("monitor/saved.js")),
         "stream.js" => (JS, include_str!("monitor/stream.js")),
         "ui.js" => (JS, include_str!("monitor/ui.js")),

@@ -6,13 +6,9 @@ use crate::{
 };
 use chrono::TimeDelta;
 
-pub(super) fn balance(state: &mut State, a: &mut Alert) -> Result<()> {
-    let v = &mut a.wire;
-    let id = v["customer"]["id"].as_str().context("customer")?.to_owned();
-    let Some(c) = customers::resolve(state, Some(&id), None) else {
-        return Ok(());
-    };
-    let currency = v["currency"].as_str().context("currency")?.to_owned();
+pub(super) fn total(state: &State, a: &Alert) -> Result<Amount> {
+    let id = a.wire["customer"]["id"].as_str().context("customer")?;
+    let currency = a.wire["currency"].as_str().context("currency")?;
     let mut total = Amount::default();
     if let Some(book) = state.resources.get(&format!("ledger.book.{id}")) {
         for block in array(&book["blocks"]) {
@@ -26,6 +22,28 @@ pub(super) fn balance(state: &mut State, a: &mut Alert) -> Result<()> {
             }
         }
     }
+    Ok(total)
+}
+
+pub(super) fn balance(state: &mut State, a: &mut Alert) -> Result<()> {
+    // Managing an alert must not consume an observation still in the queue.
+    let total = if state.is_queued()
+        && let Some(previous) = &a.previous
+    {
+        decimal(&json!(previous))?
+    } else {
+        total(state, a)?
+    };
+    apply(state, a, total, true)
+}
+
+pub(super) fn apply(state: &mut State, a: &mut Alert, total: Amount, enabled: bool) -> Result<()> {
+    let v = &mut a.wire;
+    let id = v["customer"]["id"].as_str().context("customer")?.to_owned();
+    let Some(c) = customers::resolve(state, Some(&id), None) else {
+        return Ok(());
+    };
+    let currency = v["currency"].as_str().context("currency")?.to_owned();
     let old = a
         .previous
         .replace(text(&total))
@@ -54,7 +72,7 @@ pub(super) fn balance(state: &mut State, a: &mut Alert) -> Result<()> {
         statuses.push(json!({"threshold_value":0,"in_alert":if kind=="credit_balance_recovered"{total>zero}else{total==zero}}));
     }
     v["balance_alert_status"] = json!(statuses);
-    if fire && v["enabled"] == true {
+    if fire && enabled && v["enabled"] == true {
         let mut properties =
             json!({"pricing_unit":unit(&currency),"alert_configuration":a.dump(false)});
         if let Some(t) = drop_at {
@@ -146,7 +164,7 @@ fn rate(
     }
     let timeline = sub.usage(state.now())?;
     let mut rows = vec![];
-    for event in events::effective(state)? {
+    for event in events::for_stage(state, crate::runtime::Stage::Alert)? {
         if let Some(c) = events::customer(state, event) {
             let row = Row::new(event, c["id"].as_str().context("customer")?.into())?;
             if row.at >= w.0 && row.at < w.1 && row.at <= state.now() {

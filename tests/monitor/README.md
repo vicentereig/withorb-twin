@@ -18,14 +18,22 @@ The feed keeps the last 500 frames received. Earlier entries can be absent from 
 Use Node 22 or newer and local Chrome or Chromium. Browser automation uses `puppeteer-core` (tested with 25.17.0). Set `HALLMARK_PUPPETEER` to an existing directory containing its `node_modules`, or install it once in a tools directory outside the checkout. Set `CHROME_PATH` when Chrome is outside the default macOS location or Chromium is outside `/usr/bin/chromium`. Once the tools and Cargo cache are available, build as above and run from the repository root.
 
 ```sh
-node --test tests/monitor/browser.test.mjs
+node --test --test-concurrency=1 tests/monitor/*.test.mjs
 node tests/monitor/review.mjs
 ```
 
 The first command starts disposable loopback twins on ephemeral ports and drives a separate HTTP client while the browser is connected. Set `MONITOR_SHOTS` to an existing directory to save the evidence PNGs. The second command uses the optional Hallmark skill at `$HALLMARK_DIR` (default `~/.agents/skills/hallmark`) to render both views against the four cassette steps. Its captures go to `.hallmark/shots/`. macOS needs a terminal in which the twin can install its own offline sandbox.
 
+Set `MONITOR_REVIEW` to the Hallmark skill directory during the browser suite to render the inline and queued invoice views too. To record the four-worker browser run, use local FFmpeg on PATH and set `MONITOR_RECORD` to a WebM file path. Recording keeps the desktop viewport fixed and pauses between observations. Run the normal suite separately for phone captures.
+
+```sh
+MONITOR_RECORD=target/monitor.webm node --test --test-name-pattern='four workers' tests/monitor/visual.test.mjs
+```
+
 ## What the checks establish
 
+- The [worker-backed journey](visual.test.mjs) compares the meter, balance, upcoming invoice and threshold with REST through a delayed HTTP report, a local S3 JSONL upload, a repeated row and a final report. It checks a held ledger calculation, an offline interval during a signed 500 to 204 retry and the eventual 5.00 USD invoice. The browser reads the same stream throughout. Three intake traces match local exported spans. The private control socket and exporter stay in the test process.
+- The [live adapter](../../src/runtime/live/README.md) distinguishes the worker claim, durable attempt, paused stage and paused screen. Open Run queue for the entire run, including future scheduled jobs. A dashed history row shows the committed balance while work is pending. Only a committed debit adds hatching. Select the row to inspect the attempt or follow the cause.
 - [Usage](../../spec/events.md) distinguishes HTTP replay from row deduplication. The cassette repeats request key `upload`. The replay links to the dated search returning one `row` with seven units. Only an executed batch supplies duplicate counts. The reported meter is an all-time sum of numeric `properties.units`. The configured meter uses its subscription period. They must never be added together.
 - The separate billing run starts with an active subscription and USD 12 in [prepaid credit](../../spec/balances.md). An upload, a request replay and a row duplicate leave seven calls, one USD 7 debit and USD 5 available. Correcting usage to nine leaves USD 3. A separate pool exercises exhaustion and reversal. The [invoice](../../spec/invoices.md) run checks a decline, replay and pending second attempt, then settles it while the browser is offline. The twin can retain the historical `amount_due` on a paid invoice, as the [release suite](../release/scenarios.rs) records.
 - [Subscription changes](../../spec/subscriptions.md) use the configured plan names and effective instant. The test compares reads before and at the boundary, with a closed period of nine calls and a new reading of zero.

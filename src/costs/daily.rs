@@ -251,7 +251,13 @@ impl Snapshot<'_> {
                             .providers
                             .get("metrics")
                             .map_or(&Value::Null, |m| &m["definitions"]);
-                        licensed = Some(licenses::through(self.state, sub, defs, cutoff)?);
+                        licensed = Some(licenses::through(
+                            self.state,
+                            sub,
+                            defs,
+                            cutoff,
+                            crate::runtime::Stage::Rating,
+                        )?);
                     }
                     let day = cal.days(lo, 0)?;
                     let mut charges = licensed

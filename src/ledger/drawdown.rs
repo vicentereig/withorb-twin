@@ -123,7 +123,7 @@ pub(crate) fn replay_terms(
         }
         next.demands.sort();
         // Reports can arrive up to five minutes before occurrence.
-        let future = events::effective(a.state)?
+        let future = events::for_stage(a.state, crate::runtime::Stage::Ledger)?
             .into_iter()
             .filter_map(|row| row["timestamp"].as_str()?.parse::<Instant>().ok())
             .filter(|t| *t > a.state.now())

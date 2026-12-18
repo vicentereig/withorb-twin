@@ -3,6 +3,7 @@
 //! the projection thread computes meters, compares state or touches the ring.
 mod projection;
 mod transport;
+mod work;
 pub(crate) use projection::Search;
 pub(crate) use transport::serve;
 
@@ -78,6 +79,7 @@ pub(super) struct Batch {
     pub(super) journal: Journal,
     pub(super) bytes: Option<Vec<u8>>,
     pub(super) reset: bool,
+    pub(super) refresh: bool,
 }
 
 impl Batch {
@@ -143,7 +145,7 @@ impl Hub {
                         }
                         view.serial = pending.serial;
                         for step in pending.steps {
-                            if view.apply(&run, step).is_err() {
+                            if view.apply(&run, nonce, step).is_err() {
                                 // Closing the watch explicitly disconnects observers.
                                 // Projection failures cannot roll back a billing write.
                                 return;
@@ -161,10 +163,19 @@ impl Hub {
     // rebuild from the newest authoritative row instead of losing a delta.
     pub(super) fn publish(&self, batch: Batch) {
         let mut log = batch.journal;
-        if batch.bytes.is_none() && log.requests.is_empty() {
+        if batch.bytes.is_none() && log.requests.is_empty() && !batch.refresh {
             return;
         }
         let mut q = self.inbox.lock().unwrap();
+        // The projection reads current claims when applying the snapshot.
+        // A pending snapshot already includes any transient worker refresh.
+        if batch.refresh
+            && q.pending
+                .back()
+                .is_some_and(|p| p.steps.last().is_some_and(|s| !s.bytes.is_empty()))
+        {
+            return;
+        }
         if batch.reset {
             q.revoked.clear();
         }
@@ -185,7 +196,7 @@ impl Hub {
             size = q.latest.len();
         }
         log.steps.push(Step {
-            bytes: if changed || reset {
+            bytes: if changed || reset || batch.refresh {
                 q.latest.clone()
             } else {
                 Arc::default()
@@ -225,6 +236,7 @@ fn reference(row: &Value) -> Option<(&'static str, &str)> {
 struct Head {
     serial: u64,
     generation: String,
+    state_generation: Option<u64>,
     sequence: u64,
     scope: Arc<Value>,
     now: Instant,
@@ -238,6 +250,7 @@ impl Head {
         Self {
             serial: 0,
             generation,
+            state_generation: None,
             sequence: 0,
             scope: Arc::new(json!(run.scope)),
             now: run.anchor,
@@ -259,7 +272,23 @@ impl Head {
         previous: &Value,
         cause: Option<&str>,
         correlation: Option<(&str, &str)>,
+        trace: Option<&str>,
     ) {
+        let mut frame = self.frame(kind, row, previous, cause, correlation);
+        if let Some(trace) = work::trace(row).or(trace) {
+            frame["trace_id"] = json!(trace);
+        }
+        self.retain(frame);
+    }
+
+    fn frame(
+        &mut self,
+        kind: &str,
+        row: &Value,
+        previous: &Value,
+        cause: Option<&str>,
+        correlation: Option<(&str, &str)>,
+    ) -> Value {
         self.sequence += 1;
         let mut frame = self.envelope("event");
         frame["kind"] = json!(kind);
@@ -269,6 +298,10 @@ impl Head {
         frame["correlation_type"] = json!(correlation.map(|(ty, _)| ty));
         frame["correlation_id"] = json!(correlation.map(|(_, id)| id));
         frame["causation_id"] = json!(cause);
+        frame
+    }
+
+    fn retain(&mut self, frame: Value) {
         let text = frame.to_string();
         self.retained += text.len();
         self.events.push_back(Arc::new(text));
@@ -277,16 +310,39 @@ impl Head {
         }
     }
 
-    fn apply(&mut self, run: &Run, step: Step) -> anyhow::Result<()> {
+    fn apply(&mut self, run: &Run, nonce: u64, step: Step) -> anyhow::Result<()> {
         let state = (!step.bytes.is_empty())
             .then(|| serde_json::from_slice::<State>(&step.bytes))
             .transpose()?;
-        if let Some(state) = &state {
+        let inspection = if let Some(state) = &state {
+            let inspection = state.monitor_inspection()?;
+            // A second process may have replaced the SQLite scope and
+            // already reused the previous event sequence and job IDs.
+            if self.state_generation.is_some_and(|g| g != state.generation)
+                || self.work_gap(&inspection["queue"])
+            {
+                let serial = self.serial;
+                *self = Self::new(run, format!("{nonce:016x}-{serial}"));
+                self.serial = serial;
+            }
+            self.state_generation = Some(state.generation);
             self.now = state.now();
-        }
+            inspection
+        } else {
+            Value::Null
+        };
         let mut cause = step.cause;
         let mut correlation = cause.clone().map(|id| ("job_id", id));
         let single = step.requests.len() == 1;
+        let intake = single
+            && step.requests[0]["path"] == "/ingest"
+            && step.requests[0]["accepted"].as_u64().is_some_and(|n| n > 0);
+        let input = state
+            .as_ref()
+            .filter(|_| intake)
+            .map(crate::events::sequence);
+        let producer = work::producer(&inspection, cause.as_deref(), input);
+        let trace = producer.and_then(work::trace);
         for mut request in step.requests {
             let slot = request.as_object_mut().unwrap().remove("slot");
             if let Some(slot) = slot {
@@ -294,7 +350,30 @@ impl Head {
                     format!("{}:{slot}", self.generation).as_bytes()
                 ));
             }
-            if request["customer_id"].is_null() {
+            if run.settings.execution.queued() && request["path"] == "/ingest" {
+                // Both customer reference forms in a request are untrusted.
+                // A failed or duplicate-only request may lack state bytes.
+                let internal = request["customer_id"].as_str();
+                let alias = request["external_customer_id"].as_str();
+                request["customer_id"] = if let Some(state) = &state {
+                    crate::customers::resolve(state, internal, alias)
+                        .map(|c| c["id"].clone())
+                        .unwrap_or_default()
+                } else {
+                    self.entities
+                        .values()
+                        .find(|e| {
+                            e["type"] == "customer"
+                                && match (internal, alias) {
+                                    (Some(id), None) => e["id"] == id,
+                                    (None, Some(id)) => e["external_customer_id"] == id,
+                                    _ => false,
+                                }
+                        })
+                        .map(|e| e["id"].clone())
+                        .unwrap_or_default()
+                };
+            } else if request["customer_id"].is_null() {
                 if let Some(alias) = request["external_customer_id"].as_str() {
                     let key = format!("customer.alias.{alias}");
                     request["customer_id"] = state
@@ -348,6 +427,7 @@ impl Head {
                 &Value::Null,
                 cause.as_deref(),
                 Some((ty, value)),
+                trace,
             );
             if single {
                 correlation = Some((ty, value.to_owned()));
@@ -355,17 +435,29 @@ impl Head {
             }
         }
         let Some(state) = state else { return Ok(()) };
-        let mut next = projection::entities(&state, run);
+        let (mut next, batches) = projection::entities(&state, run);
+        self.work(
+            &inspection,
+            run,
+            &state,
+            &mut next,
+            batches,
+            cause
+                .as_deref()
+                .filter(|_| intake)
+                .zip(producer.and_then(|j| j["id"].as_str())),
+        );
         for row in next.values_mut() {
             projection::redact(row, run);
         }
         if !self.entities.is_empty() {
             let prior = self.entities.clone();
             let correlation = correlation.as_ref().map(|(ty, id)| (*ty, id.as_str()));
-            // Emit reports before recomputations from the same atomic cut.
+            // Job changes already came from the ordered scheduler log. A
+            // snapshot diff alone misses attempts that finish in one commit.
             let mut changed: Vec<_> = next
                 .iter()
-                .filter(|(k, row)| prior.get(*k) != Some(*row))
+                .filter(|(k, row)| k.0 != "job" && prior.get(*k) != Some(*row))
                 .collect();
             changed.sort_by_key(|((ty, _), _)| match ty.as_str() {
                 "clock" => 0,
@@ -375,6 +467,8 @@ impl Head {
                 "meter" => 4,
                 "credit" => 5,
                 "invoice" => 6,
+                "delivery" => 8,
+                "queue" => 9,
                 _ => 7,
             });
             for (key, row) in changed {
@@ -384,11 +478,15 @@ impl Head {
                     kind,
                     row,
                     old,
-                    cause.as_deref(),
+                    cause.as_deref().or_else(|| row["job_id"].as_str()),
                     correlation.or_else(|| reference(row)),
+                    trace,
                 );
             }
-            for (key, old) in prior.iter().filter(|(k, _)| !next.contains_key(*k)) {
+            for (key, old) in prior
+                .iter()
+                .filter(|(k, _)| k.0 != "job" && !next.contains_key(*k))
+            {
                 let mut row = old.clone();
                 row["deleted"] = json!(true);
                 let kind = match key.0.as_str() {
@@ -397,7 +495,7 @@ impl Head {
                     "subscription" => "subscription.canceled",
                     _ => "entity.removed",
                 };
-                self.event(kind, &row, old, cause.as_deref(), correlation);
+                self.event(kind, &row, old, cause.as_deref(), correlation, trace);
             }
         }
         self.entities = Arc::new(next);

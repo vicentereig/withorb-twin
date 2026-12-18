@@ -5,11 +5,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 
+mod billing;
+mod queue;
 mod webhooks;
+mod workers;
+pub(super) use queue::Execution;
+pub use queue::{Cause, Stage, StageEvent, StageInput, Transition};
+pub(super) use workers::Workers;
 
 enum Progress {
     Done(Value),
+    Continue,
     Post(Box<webhooks::Send>),
+}
+
+pub(super) enum Drive<'a> {
+    Advance(&'a str),
+    Automatic(Instant, u64),
+    Drain(u32),
+    Step,
 }
 
 // Pinned guide, sources/llms-full.txt lines 16306–16318.
@@ -17,7 +31,7 @@ const RETRIES: [u32; 7] = [5, 300, 1800, 7200, 18000, 36000, 36000];
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Outcome {
+pub enum Outcome {
     Success,
     Rejection,
     Timeout,
@@ -31,6 +45,7 @@ pub(super) enum Operation {
     Deliver,
     S3Read,
     S3Ack,
+    Stage,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -43,6 +58,22 @@ pub struct Step {
 #[derive(Clone, Serialize, Deserialize)]
 pub enum JobKind {
     S3,
+    Metering {
+        rows: usize,
+    },
+    Rate {
+        revision: u64,
+    },
+    PostCredits {
+        revision: u64,
+    },
+    RefreshInvoices {
+        revision: u64,
+    },
+    EvaluateAlerts {
+        revision: Option<u64>,
+        observation: u64,
+    },
     Webhook(webhooks::Delivery),
     CustomerCleanup,
     ExpireSubscriptionChange,
@@ -51,9 +82,14 @@ pub enum JobKind {
     Invoice,
     Provider,
     AccountingSweep,
-    Ledger { unit: String },
+    Ledger {
+        unit: String,
+    },
     FollowUp(VecDeque<Step>),
-    Deliver { event_id: String, attempt: usize },
+    Deliver {
+        event_id: String,
+        attempt: usize,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -65,6 +101,8 @@ struct Job {
     correlation: String,
     parent: Option<String>,
     kind: JobKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metadata: Option<queue::Metadata>,
 }
 
 impl Job {
@@ -76,26 +114,28 @@ impl Job {
         let mut trace = json!({
             "id": self.id, "due": self.due, "priority": self.priority,
             "sequence": self.sequence, "parent": self.parent, "correlation": self.correlation,
+            "kind": self.kind.stage(),
         });
         match &self.kind {
-            JobKind::S3 => trace["kind"] = json!("s3"),
-            JobKind::Webhook(d) => d.trace(&mut trace),
-            JobKind::Backfill => trace["kind"] = json!("backfill"),
-            JobKind::ExpireSubscriptionChange => {
-                trace["kind"] = json!("subscription_change_expiry")
+            JobKind::Rate { revision }
+            | JobKind::PostCredits { revision }
+            | JobKind::RefreshInvoices { revision } => trace["usage_revision"] = json!(revision),
+            JobKind::EvaluateAlerts {
+                revision,
+                observation,
+            } => {
+                trace["usage_revision"] = json!(revision);
+                trace["observation"] = json!(observation);
             }
-            JobKind::Migration => trace["kind"] = json!("migration"),
-            JobKind::CustomerCleanup => trace["kind"] = json!("customer_cleanup"),
-            JobKind::Provider => trace["kind"] = json!("provider"),
-            JobKind::AccountingSweep => trace["kind"] = json!("accounting_sweep"),
-            JobKind::Invoice => trace["kind"] = json!("invoice"),
-            JobKind::Ledger { .. } => trace["kind"] = json!("ledger"),
-            JobKind::FollowUp(_) => trace["kind"] = json!("follow_up"),
+            JobKind::Webhook(d) => d.trace(&mut trace),
             JobKind::Deliver { event_id, attempt } => {
-                trace["kind"] = json!("deliver");
                 trace["event_id"] = json!(event_id);
                 trace["attempt"] = json!(attempt + 1);
             }
+            _ => {}
+        }
+        if let Some(meta) = &self.metadata {
+            meta.trace(&mut trace);
         }
         trace
     }
@@ -117,6 +157,10 @@ struct Event {
     at: Instant,
     #[serde(deserialize_with = "crate::json::value")]
     payload: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    event_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    customer_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -162,6 +206,12 @@ struct Attempt {
 pub struct State {
     #[serde(skip)]
     pub(crate) journal: super::live::Journal,
+    #[serde(default)]
+    pub(super) generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queue: Option<queue::Queue>,
+    #[serde(skip)]
+    current: Option<(String, StageInput)>,
     now: Instant,
     seed: String,
     sequence: u64,
@@ -187,11 +237,14 @@ pub struct State {
 }
 
 impl State {
-    pub(super) fn new(now: Instant, seed: &str) -> Self {
+    pub(super) fn new(run: &super::Run) -> Self {
         Self {
             journal: Default::default(),
-            now,
-            seed: seed.to_owned(),
+            generation: 0,
+            queue: queue::Queue::new(&run.scope, &run.settings.execution),
+            current: None,
+            now: run.anchor,
+            seed: run.fingerprint.clone(),
             sequence: 0,
             resources: BTreeMap::new(),
             replay: BTreeMap::new(),
@@ -216,23 +269,45 @@ impl State {
         self.jobs.iter().any(|job| job.due <= self.now)
     }
 
-    pub fn allocate(&mut self, kind: &str) -> Result<String> {
+    // Count rows, not jobs. A single admission can cover the entire HTTP
+    // batch, and retries replace their predecessor in the same transaction.
+    pub(crate) fn can_meter(&self, rows: usize) -> bool {
+        const MAX_WAITING_ROWS: usize = 2_000;
+        if !self.is_queued() || rows == 0 {
+            return true;
+        }
+        let waiting: usize = self
+            .jobs
+            .iter()
+            .filter_map(|job| match job.kind {
+                JobKind::Metering { rows } => Some(rows),
+                _ => None,
+            })
+            .sum();
+        rows <= MAX_WAITING_ROWS.saturating_sub(waiting)
+    }
+
+    fn next_sequence(&mut self) -> Result<u64> {
         self.sequence = self.sequence.checked_add(1).context("ID overflow")?;
+        Ok(self.sequence)
+    }
+
+    pub fn allocate(&mut self, kind: &str) -> Result<String> {
+        self.next_sequence()?;
         let hash = sha256(format!("{}:{}", self.seed, self.sequence).as_bytes());
         Ok(format!("{kind}_{}", &hash[..24]))
     }
 
     pub(crate) fn cancel_backfill(&mut self, id: &str) {
-        self.jobs
-            .retain(|job| !(matches!(job.kind, JobKind::Backfill) && job.correlation == id));
+        self.cancel(|job| matches!(job.kind, JobKind::Backfill) && job.correlation == id);
     }
 
     pub fn cancel_terms_jobs(&mut self, id: &str) {
-        self.jobs.retain(|job| {
-            !(matches!(
+        self.cancel(|job| {
+            matches!(
                 job.kind,
                 JobKind::ExpireSubscriptionChange | JobKind::Migration
-            ) && job.correlation == id)
+            ) && job.correlation == id
         });
     }
 
@@ -241,7 +316,7 @@ impl State {
             && !self
                 .jobs
                 .iter()
-                .any(|j| j.due == at && matches!(j.kind, JobKind::Invoice))
+                .any(|j| matches!(j.kind, JobKind::Invoice) && j.requested_due() == at)
         {
             self.schedule(at, 20, "invoices", None, JobKind::Invoice)?;
         }
@@ -256,18 +331,19 @@ impl State {
         parent: Option<String>,
         kind: JobKind,
     ) -> Result<()> {
-        ensure!(due >= self.now);
-        let id = self.allocate("job")?;
-        self.jobs.push(Job {
-            id,
-            due,
-            priority,
-            sequence: self.sequence,
-            correlation: correlation.to_owned(),
-            parent,
-            kind,
-        });
-        Ok(())
+        let input = self
+            .current
+            .as_ref()
+            .map(|(_, input)| *input)
+            .unwrap_or_else(|| StageInput {
+                cause: match kind {
+                    JobKind::S3 => Cause::S3,
+                    JobKind::FollowUp(_) | JobKind::Deliver { .. } => Cause::Fixture,
+                    _ => Cause::Scheduler,
+                },
+                input_revision: crate::events::version(self),
+            });
+        self.schedule_with_input(due, priority, correlation, parent, kind, input)
     }
 
     pub fn emit(
@@ -285,6 +361,8 @@ impl State {
             correlation: correlation.to_owned(),
             at: self.now,
             payload,
+            event_type: None,
+            customer_id: None,
         });
         self.schedule(
             self.now,
@@ -299,14 +377,22 @@ impl State {
         Ok(id)
     }
 
-    pub(super) fn arrange(&mut self, operation: Operation, outcomes: VecDeque<Outcome>) {
+    pub(super) fn arrange(
+        &mut self,
+        operation: Operation,
+        stage: Option<Stage>,
+        outcomes: VecDeque<Outcome>,
+    ) -> Result<()> {
+        ensure!(matches!(operation, Operation::Stage) == stage.is_some());
         match operation {
             Operation::Http => self.http_outcomes = outcomes,
             Operation::Adjust => self.adjustments = outcomes,
             Operation::Deliver => self.receiver.outcomes = outcomes,
             Operation::S3Read => self.storage.read_outcomes = outcomes,
             Operation::S3Ack => self.storage.ack_outcomes = outcomes,
+            Operation::Stage => self.arrange_stage(stage.context("Missing stage")?, outcomes)?,
         }
+        Ok(())
     }
 
     fn after(&self, seconds: u32) -> Result<Instant> {
@@ -333,13 +419,65 @@ impl State {
         Ok(())
     }
 
-    fn execute(&mut self, runtime: &Runtime, mut job: Job) -> Result<()> {
-        self.now = job.due;
+    fn execute(
+        &mut self,
+        runtime: &Runtime,
+        job: &mut Job,
+        calculation: workers::Calculation,
+    ) -> Result<Outcome> {
         let parent = Some(job.id.clone());
+        let requested_due = job.requested_due();
         match &mut job.kind {
-            JobKind::S3 => crate::s3::deliver(runtime, self, &job.correlation, parent)?,
+            JobKind::S3 => {
+                let parsed = match calculation {
+                    workers::Calculation::File(file) => file,
+                    _ => None,
+                };
+                crate::s3::deliver(runtime, self, &job.correlation, parent, parsed)?;
+            }
+            JobKind::Metering { .. } => {
+                let input = job
+                    .metadata
+                    .as_ref()
+                    .context("Missing metering input")?
+                    .input;
+                crate::events::meter(self, input.input_revision)?;
+                match calculation {
+                    workers::Calculation::Meters(quantities) => {
+                        self.install_usage(&job.correlation, input, quantities)?
+                    }
+                    _ => self.publish_usage(runtime, &job.correlation, input)?,
+                }
+            }
+            JobKind::Rate { revision } => {
+                self.publish(Stage::Rating, *revision)?;
+                let rated = match calculation {
+                    workers::Calculation::Rated(rated) => rated,
+                    _ => crate::rating::calculate(self, runtime)?,
+                };
+                self.schedule_posting(&job.correlation, *revision, rated)?;
+            }
+            JobKind::PostCredits { revision } => {
+                self.post_credits(runtime, &job.correlation, *revision)?;
+            }
+            JobKind::RefreshInvoices { revision } => self.refresh_invoices(runtime, *revision)?,
+            JobKind::EvaluateAlerts {
+                revision,
+                observation,
+            } => {
+                self.evaluate_alerts(runtime, *revision, *observation)?;
+            }
             JobKind::Webhook(_) => unreachable!("Webhook dispatch runs outside the transaction"),
-            JobKind::Backfill => crate::events::transition(self, &job.correlation)?,
+            JobKind::Backfill => {
+                crate::events::transition(self, &job.correlation)?;
+                if self.is_queued() && crate::events::has_reports(self) {
+                    let input = StageInput {
+                        cause: Cause::Scheduler,
+                        input_revision: crate::events::version(self),
+                    };
+                    self.publish_usage(runtime, &job.correlation, input)?;
+                }
+            }
             JobKind::ExpireSubscriptionChange => {
                 crate::subscriptions::expire(self, &job.correlation)
             }
@@ -350,7 +488,9 @@ impl State {
             JobKind::Invoice => {}
             JobKind::Provider => crate::providers::dispatch(self, runtime, &job.correlation)?,
             JobKind::AccountingSweep => crate::providers::sweep(self, runtime)?,
-            JobKind::Ledger { unit } => crate::ledger::wake(self, &job.correlation, unit)?,
+            JobKind::Ledger { unit } => {
+                crate::ledger::wake(self, &job.correlation, unit, requested_due)?
+            }
             JobKind::FollowUp(remaining) => {
                 self.emit(&job.correlation, json!({"source":job.id}), parent.clone())?;
                 self.follow_up(&job.correlation, parent, std::mem::take(remaining))?;
@@ -371,7 +511,8 @@ impl State {
                     endpoint_id: None,
                     status: None,
                 });
-                if !matches!(outcome, Outcome::Success)
+                if !self.is_queued()
+                    && !matches!(outcome, Outcome::Success)
                     && let Some(delay) = RETRIES.get(*attempt)
                 {
                     self.schedule(
@@ -385,22 +526,35 @@ impl State {
                         },
                     )?;
                 }
+                return Ok(outcome);
             }
         }
         if matches!(
             job.kind,
-            JobKind::Invoice
-                | JobKind::Ledger { .. }
-                | JobKind::Backfill
-                | JobKind::S3
-                | JobKind::Migration
-        ) {
+            JobKind::Invoice | JobKind::Ledger { .. } | JobKind::Migration
+        ) || (matches!(job.kind, JobKind::S3 | JobKind::Backfill) && !self.is_queued())
+        {
             crate::ledger::reconcile(self, runtime)?;
             crate::invoices::reconcile(self, runtime)?;
+        }
+        Ok(Outcome::Success)
+    }
+
+    fn finish(&mut self, job: Job, outcome: Outcome) -> Result<()> {
+        if matches!(outcome, Outcome::Success) {
+            self.record(&job, Transition::Completed, Some(outcome));
+        } else if self.is_queued() {
+            // Only deliveries can fail after producing an observable receipt.
+            self.retry(&job, outcome, &RETRIES)?;
         }
         if matches!(
             job.kind,
             JobKind::S3
+                | JobKind::Metering { .. }
+                | JobKind::Rate { .. }
+                | JobKind::PostCredits { .. }
+                | JobKind::RefreshInvoices { .. }
+                | JobKind::EvaluateAlerts { .. }
                 | JobKind::Backfill
                 | JobKind::ExpireSubscriptionChange
                 | JobKind::Migration
@@ -420,14 +574,23 @@ impl State {
         runtime: &Runtime,
         target: Option<Instant>,
         limit: u32,
+        step: bool,
         count: &mut u32,
     ) -> Result<Progress> {
         let target = target.unwrap_or(self.now);
-        ensure!(target >= self.now && limit <= 100_000);
+        ensure!(target >= self.now && limit <= 100_000 && (!step || self.is_queued()));
         loop {
-            let next = self.jobs.iter().enumerate().min_by_key(|(_, j)| j.order());
+            let heads = self.billing_heads();
+            let next = self
+                .jobs
+                .iter()
+                .enumerate()
+                .filter(|(_, job)| self.eligible(job) && heads.includes(&job.kind))
+                .min_by_key(|(_, j)| j.order());
             let next_due = next.map(|(_, j)| j.due);
-            let Some((index, job)) = next.filter(|(_, j)| j.due <= target) else {
+            let Some((index, job)) =
+                next.filter(|(_, j)| j.due <= target && !(step && *count == 1))
+            else {
                 self.now = target;
                 return Ok(Progress::Done(
                     json!({"count":count, "now":self.now, "next_due":next_due}),
@@ -440,12 +603,18 @@ impl State {
                 ));
             }
             *count += 1;
+            self.now = self.now.max(job.due);
             if let JobKind::Webhook(d) = &job.kind {
-                self.now = job.due;
-                return Ok(Progress::Post(Box::new(self.prepare(job, d)?)));
+                let send = self.prepare(job, d)?;
+                self.record(&send.job, Transition::Started, None);
+                return Ok(Progress::Post(Box::new(send)));
             }
-            let job = self.jobs.swap_remove(index);
-            self.execute(runtime, job)?;
+            let mut job = self.jobs.swap_remove(index);
+            self.record(&job, Transition::Started, None);
+            self.current = job.metadata.as_ref().map(|m| (job.id.clone(), m.input));
+            let result = self.execute(runtime, &mut job, workers::Calculation::Serial);
+            self.current = None;
+            self.finish(job, result?)?;
         }
     }
 
@@ -457,6 +626,25 @@ impl State {
             .collect();
         jobs.sort_by_key(|j| j.order());
         jobs.into_iter().map(Job::trace).collect()
+    }
+
+    // Keep the private inline inspection wire and durable format unchanged.
+    // Only the projection thread needs the signed intent's catalog metadata.
+    pub(super) fn monitor_inspection(&self) -> Result<Value> {
+        let mut report = self.inspect(Query::default())?;
+        if !self.is_queued() {
+            for (event, row) in self
+                .outbox
+                .iter()
+                .zip(report["outbox"].as_array_mut().unwrap())
+            {
+                if let Some((wire, owner)) = self.signed_metadata(&event.id, &event.payload) {
+                    row["event_type"] = wire;
+                    row["customer_id"] = owner;
+                }
+            }
+        }
+        Ok(report)
     }
 
     pub(super) fn inspect(&self, query: Query) -> Result<Value> {
@@ -476,7 +664,16 @@ impl State {
             .outbox
             .iter()
             .filter(|e| filter.includes(e.at, &e.correlation))
-            .map(|e| json!({"at": e.at, "correlation": e.correlation, "id": e.id}))
+            .map(|e| {
+                let mut row = json!({"at": e.at, "correlation": e.correlation, "id": e.id});
+                if let Some(wire) = &e.event_type {
+                    row["event_type"] = json!(wire);
+                }
+                if let Some(id) = &e.customer_id {
+                    row["customer_id"] = json!(id);
+                }
+                row
+            })
             .collect();
         let callbacks: Vec<_> = self
             .receiver
@@ -506,11 +703,15 @@ impl State {
             .filter(|j| filter.includes(j.due, &j.correlation))
             .map(Job::trace)
             .collect();
-        Ok(json!({
+        let mut report = json!({
             "now": self.now, "balance": self.balance(), "replay_count": self.replay.len(),
             "changes": changes, "pending": self.pending(&filter), "executed": executed,
             "outbox": outbox, "attempts": attempts, "callbacks": callbacks,
-        }))
+        });
+        if let Some(q) = &self.queue {
+            report["queue"] = q.snapshot(&filter);
+        }
+        Ok(report)
     }
 
     fn balance(&self) -> i64 {
@@ -589,7 +790,7 @@ impl Runtime {
         ensure!(!request.key.is_empty() && !request.customer.is_empty());
         let key = sha256(request.key.as_bytes());
         let digest = sha256(&serde_json::to_vec(&request)?);
-        self.write(|tx| {
+        self.write_observed(|tx, batch| {
             let mut state = self.load(tx, "")?;
             if let Some(saved) = state.replay.get(&key) {
                 ensure!(saved["digest"] == digest);
@@ -621,13 +822,16 @@ impl Runtime {
             state
                 .replay
                 .insert(key, json!({"digest":digest,"response":response}));
-            self.save(&point, &state)?;
+            let bytes = self.save(&point, &state)?;
             if !matches!(outcome, Outcome::Success) {
                 point.rollback()?;
                 point.commit()?;
                 return Ok(json!({"error":"transaction_failed","outcome":outcome}));
             }
             point.commit()?;
+            if state.is_queued() {
+                batch.bytes = Some(bytes);
+            }
             Ok(response)
         })
     }

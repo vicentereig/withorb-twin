@@ -45,8 +45,12 @@ struct Run {
     trace: Trace,
 }
 impl Run {
-    fn tiered(db: &Path, run: &str) -> Self {
-        let settings = json!({"providers":{"invoices":{"tax_fraction":"0.08","buffer_seconds":0}}});
+    fn tiered(db: &Path, run: &str, queued: bool) -> Self {
+        let mut settings =
+            json!({"providers":{"invoices":{"tax_fraction":"0.08","buffer_seconds":0}}});
+        if queued {
+            settings["execution"] = json!({"mode":"queued"});
+        }
         Self::configured(db, run, START, settings)
     }
     fn configured(db: &Path, run: &str, at: &'static str, mut settings: Value) -> Self {
@@ -62,8 +66,23 @@ impl Run {
         if at != START {
             fixture["clock"] = json!(at);
         }
-        if settings["providers"].is_object() {
-            fixture["settings"] = json!([{}, {}, settings["providers"]]);
+        if settings["providers"].is_object() || settings["flags"].is_object() {
+            fixture["settings"] = json!([
+                {},
+                settings.get("flags").cloned().unwrap_or(json!({})),
+                settings.get("providers").cloned().unwrap_or(json!({}))
+            ]);
+        }
+        if settings["execution"]["mode"] == "queued" {
+            let mut execution = json!({"mode":"queued","delay_seconds":{},"paused":[]});
+            execution
+                .as_object_mut()
+                .unwrap()
+                .extend(settings["execution"].as_object().unwrap().clone());
+            for transient in ["workers", "auto_tick_ms"] {
+                execution.as_object_mut().unwrap().remove(transient);
+            }
+            fixture["execution"] = execution;
         }
         let fingerprint = format!(
             "{:x}",
@@ -304,8 +323,8 @@ fn settled(s: &Run, customer: &str, bill: &Value) {
     assert_eq!(bill["customer_balance_transactions"], json!(debits));
 }
 
-fn t1(db: &Path, marker: &str) -> Vec<Value> {
-    let mut s = Run::tiered(db, marker);
+fn t1(db: &Path, marker: &str, queued: bool) -> Vec<Value> {
+    let mut s = Run::tiered(db, marker, queued);
     s.c.ok(json!({"op":"checkpoint","label":"clean"}));
     let mut reference: Option<Vec<Value>> = None;
     for split in [90000, 90000, 1] {
@@ -390,7 +409,7 @@ fn t1(db: &Path, marker: &str) -> Vec<Value> {
         recorder.empty();
         drop(recorder);
         drop(s.c);
-        let reopened = Run::tiered(db, marker);
+        let reopened = Run::tiered(db, marker, queued);
         s.c = reopened.c;
         let recorder = Recorder::attach(&s.c, URL, [204]);
         s.advance("2026-04-01T12:00:05Z");
@@ -428,18 +447,27 @@ fn t1(db: &Path, marker: &str) -> Vec<Value> {
         }
         s.c.ok(json!({"op":"restore","label":"clean"}));
         drop(s.c);
-        s = Run::tiered(db, marker);
+        s = Run::tiered(db, marker, queued);
     }
     reference.unwrap()
 }
+
+#[test]
+fn queued_tiered_restore_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    t1(&dir.path().join("queued.db"), "tiered", true);
+}
+
+#[path = "queued.rs"]
+mod queued;
 
 #[test]
 fn parallel_restore_and_restart() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("release.db");
     std::thread::scope(|scope| {
-        let first = scope.spawn(|| t1(&db, "east"));
-        let second = t1(&db, "west");
+        let first = scope.spawn(|| t1(&db, "east", false));
+        let second = t1(&db, "west", false);
         let first = first.join().unwrap();
         assert_ne!(first, second);
         audit::finish("T1-east", &first).unwrap();

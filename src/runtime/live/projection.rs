@@ -1,8 +1,8 @@
 //! Allowlisted fields only. Never copy a request body, HTTP headers, free-form
 //! properties, provider routes, callback payloads or customer contact details.
-use super::{Entities, Run, State};
+use super::{Entities, Run, State, work::Batches};
 use crate::{
-    events, ledger, metrics,
+    events, invoices, ledger, metrics,
     rating::{self, Amount},
     subscriptions,
 };
@@ -87,30 +87,39 @@ fn display(n: &Amount) -> String {
         .to_owned()
 }
 
-fn put(out: &mut Entities, entity: Value) {
+pub(super) fn put(out: &mut Entities, entity: Value) {
     if let (Some(t), Some(id)) = (entity["type"].as_str(), entity["id"].as_str()) {
         out.insert((t.to_owned(), id.to_owned()), entity);
     }
 }
 
-fn usage(state: &State, run: &Run, out: &mut Entities, mut subscriptions: BTreeSet<String>) {
+fn usage(
+    state: &State,
+    run: &Run,
+    out: &mut Entities,
+    mut subscriptions: BTreeSet<String>,
+    batches: &mut Batches,
+) {
     let Ok(history) = events::history(state) else {
         return;
     };
     let mut raw = BTreeMap::<String, Option<Amount>>::new();
-    let mut effective = vec![];
     for report in history {
         let event = report.body;
-        if !report.ignored {
-            effective.push(event);
-        }
         let owner = events::customer(state, event);
-        let customer = owner
-            .as_ref()
-            .and_then(|c| c["id"].as_str())
-            .or(event["customer_id"].as_str())
-            .or(event["external_customer_id"].as_str());
-        let Some(customer) = customer else { continue };
+        let resolved = owner.as_ref().and_then(|c| c["id"].as_str());
+        if let Some(input) = report.report["input_revision"].as_u64() {
+            batches.include(input, resolved);
+        }
+        // Preserve the legacy inline report feed. An unmatched queued
+        // alias might itself spell another customer's internal ID.
+        let customer = if state.is_queued() {
+            resolved
+        } else {
+            resolved
+                .or(event["customer_id"].as_str())
+                .or(event["external_customer_id"].as_str())
+        };
         let key = &event["idempotency_key"];
         let id = match report.report["backfill_id"].as_str() {
             Some(batch) => json!(format!("{batch}/{}", key.as_str().unwrap_or_default())),
@@ -118,11 +127,13 @@ fn usage(state: &State, run: &Run, out: &mut Entities, mut subscriptions: BTreeS
         };
         let units = &event["properties"]["units"];
         let quantity = if let Value::Number(n) = units {
-            let total = raw
-                .entry(customer.to_owned())
-                .or_insert_with(|| Some(Amount::default()));
-            if !report.ignored {
-                *total = total.take().zip(number(units)).map(|(sum, n)| sum + n);
+            if let Some(customer) = customer {
+                let total = raw
+                    .entry(customer.to_owned())
+                    .or_insert_with(|| Some(Amount::default()));
+                if !report.ignored {
+                    *total = total.take().zip(number(units)).map(|(sum, n)| sum + n);
+                }
             }
             Some(n.as_str())
         } else {
@@ -131,7 +142,7 @@ fn usage(state: &State, run: &Run, out: &mut Entities, mut subscriptions: BTreeS
         put(
             out,
             json!({"type":"usage","id":id,"event_id":key,"customer_id":customer,
-            "event_name":event["event_name"],"timestamp":event["timestamp"],"quantity":quantity,
+            "input_revision":report.report["input_revision"],"event_name":event["event_name"],"timestamp":event["timestamp"],"quantity":quantity,
             "unit":"units","deprecated":report.ignored,"amended":report.amended,"revision":report.revision}),
         );
     }
@@ -150,6 +161,14 @@ fn usage(state: &State, run: &Run, out: &mut Entities, mut subscriptions: BTreeS
     {
         subscriptions.extend(timelines.keys().cloned());
     }
+    // The intake feed and the reports visible to billing can differ while
+    // metering is waiting. Use the same economic read as REST.
+    if subscriptions.is_empty() {
+        return;
+    }
+    let Ok(effective) = events::effective(state) else {
+        return;
+    };
     for id in subscriptions {
         if let Ok(rows) = metrics::current_meters(state, providers, &id, &effective) {
             for row in rows {
@@ -159,8 +178,89 @@ fn usage(state: &State, run: &Run, out: &mut Entities, mut subscriptions: BTreeS
     }
 }
 
-fn subscription(state: &State, id: &str) -> Option<Value> {
+fn thresholds(out: &mut Entities, id: &str, config: &Value) {
+    let rule = &config["wire"];
+    if !config["deleted_at"].is_null() || rule["type"] != "credit_balance_dropped" {
+        return;
+    }
+    for threshold in rule["thresholds"].as_array().into_iter().flatten() {
+        let Some(level) = number(&threshold["value"]).as_ref().map(display) else {
+            continue;
+        };
+        let status = rule["balance_alert_status"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["threshold_value"] == threshold["value"])
+            .and_then(|s| s["in_alert"].as_bool());
+        put(
+            out,
+            json!({"type":"threshold","id":format!("{id}/{level}"),"alert_id":id,
+            "customer_id":rule["customer"]["id"],"currency":rule["currency"],
+            "threshold":level,"enabled":rule["enabled"],"in_alert":status}),
+        );
+    }
+}
+
+fn overages(out: &mut Entities, id: Option<&str>, invoice: &Value) {
+    for line in invoice["line_items"].as_array().into_iter().flatten() {
+        let price = &line["price"];
+        let (Some(line_id), Some(unit)) = (line["id"].as_str(), price["currency"].as_str()) else {
+            continue;
+        };
+        if unit == invoice["currency"]
+            || price["price_type"] != "usage_price"
+            || !line["amount"].is_string()
+        {
+            continue;
+        }
+        let (key, status) = if let Some(id) = id {
+            (format!("{id}/{line_id}"), invoice["status"].clone())
+        } else {
+            // An upcoming calculation has no invoice identity. A zero line
+            // from the next cycle must not displace an issued overage.
+            if number(&line["amount"]).is_none_or(|amount| amount <= Amount::default()) {
+                continue;
+            }
+            let (Some(sub), Some(date)) = (
+                invoice["subscription"]["id"].as_str(),
+                invoice["target_date"].as_str(),
+            ) else {
+                continue;
+            };
+            (
+                format!("upcoming/{sub}/{date}/{line_id}"),
+                json!("upcoming"),
+            )
+        };
+        // The invoice already handles tiered conversion, partial billing
+        // and rounding. Never infer a cash charge from a balance delta.
+        put(
+            out,
+            json!({"type":"overage","id":key,"invoice_id":id,"target_date":invoice["target_date"],
+            "line_id":line_id,"customer_id":invoice["customer"]["id"],"subscription_id":invoice["subscription"]["id"],
+            "pricing_unit":unit,"adjusted_subtotal":line["adjusted_subtotal"],"credits_applied":line["credits_applied"],
+            "amount":line["amount"],"currency":invoice["currency"],"status":status}),
+        );
+    }
+}
+
+fn subscription(state: &State, run: &Run, id: &str, out: &mut Entities) -> Option<Value> {
     let s = subscriptions::load(state, id).ok()??;
+    if state.is_queued()
+        && state.billing_revision(crate::runtime::Stage::Invoice) > 0
+        && s.intervals
+            .iter()
+            .any(|p| p.price["price_type"] == "usage_price" && p.price["currency"] != s.currency)
+        && let Ok(Some(preview)) = invoices::monitor_upcoming(
+            state,
+            &s,
+            &run.settings.providers,
+            &run.settings.grace_seconds,
+        )
+    {
+        overages(out, None, &preview);
+    }
     let now = state.now();
     let index = s.index(now);
     let active = s.assignments.get(index)?;
@@ -197,7 +297,7 @@ fn subscription(state: &State, id: &str) -> Option<Value> {
     )
 }
 
-pub(super) fn entities(state: &State, run: &Run) -> Entities {
+pub(super) fn entities(state: &State, run: &Run) -> (Entities, Batches) {
     let mut out = Entities::new();
     let mut ids = BTreeSet::new();
     put(
@@ -213,7 +313,7 @@ pub(super) fn entities(state: &State, run: &Run) -> Entities {
                 );
             }
         } else if let Some(id) = k.strip_prefix(subscriptions::PREFIX) {
-            if let Some(row) = subscription(state, id) {
+            if let Some(row) = subscription(state, run, id, &mut out) {
                 put(&mut out, row);
                 ids.insert(id.to_owned());
             }
@@ -223,7 +323,10 @@ pub(super) fn entities(state: &State, run: &Run) -> Entities {
                     put(&mut out, row);
                 }
             }
+        } else if let Some(id) = k.strip_prefix("alerts.config.") {
+            thresholds(&mut out, id, v);
         } else if let Some(id) = k.strip_prefix("customer.invoice.") {
+            overages(&mut out, Some(id), v);
             put(
                 &mut out,
                 json!({"type":"invoice","id":id,"invoice_id":id,"customer_id":v["customer"]["id"],
@@ -250,13 +353,23 @@ pub(super) fn entities(state: &State, run: &Run) -> Entities {
             );
         }
     }
-    usage(state, run, &mut out, ids);
-    out
+    let mut batches = Batches::default();
+    usage(state, run, &mut out, ids, &mut batches);
+    (out, batches)
 }
 
 pub(super) fn kind(row: &Value, old: &Value) -> &'static str {
     match row["type"].as_str().unwrap() {
         "clock" => "clock.advanced",
+        "queue" => "queue.updated",
+        "threshold" => "threshold.updated",
+        "overage" => "overage.updated",
+        "delivery" => match row["status"].as_str() {
+            Some("delivered") => "delivery.delivered",
+            Some("retrying") => "delivery.retrying",
+            Some("failed") => "delivery.failed",
+            _ => "delivery.pending",
+        },
         "usage" if row["deprecated"] == true => "usage.deprecated",
         "usage" if old.is_null() => "usage.accepted",
         "usage" => "usage.corrected",

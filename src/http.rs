@@ -171,6 +171,7 @@ impl FileIngest {
         &self,
         runtime: &Runtime,
         state: &mut State,
+        version: &str,
         rows: &[Value],
     ) -> Result<Reply> {
         if let Some(error) = self.0.invalid_body(&json!({"events":rows})) {
@@ -181,7 +182,12 @@ impl FileIngest {
             .get("reports")
             .copied()
             .unwrap_or(43200);
-        crate::events::accept(state, rows, grace)
+        crate::events::batch(
+            state,
+            rows,
+            chrono::TimeDelta::seconds(grace.into()),
+            crate::events::Source::S3(version),
+        )
     }
 }
 
@@ -512,6 +518,7 @@ impl Route {
                 if let Some(invalid) = self.contract.as_ref().and_then(|c| c.invalid(&mut input)) {
                     return Ok((invalid, false));
                 }
+                let usage = crate::events::version(state);
                 let mut reply = (self.handler)(&input, state)?;
                 ensure!(
                     self.contract.as_ref().is_none_or(|c| c.accepts(&reply)),
@@ -520,7 +527,14 @@ impl Route {
                 if !(200..300).contains(&reply.status) {
                     return Ok((reply, false));
                 }
-                if parts.method != Method::GET && !dry && self.template != crate::costs::GROUPED {
+                if parts.method != Method::GET
+                    && !dry
+                    && self.template != crate::costs::GROUPED
+                    && !(state.is_queued() && self.template == "/ingest")
+                {
+                    if state.is_queued() && crate::events::version(state) != usage {
+                        state.publish_correction(runtime)?;
+                    }
                     crate::ledger::reconcile(state, runtime)?;
                     crate::invoices::reconcile(state, runtime)?;
                 }

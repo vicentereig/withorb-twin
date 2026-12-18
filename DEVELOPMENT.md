@@ -12,6 +12,61 @@ Use a POSIX shell, a C toolchain for SQLite, and [Rust 1.95.0](rust-toolchain.to
 4. Send `GET /ping` relative to the base with `Authorization: Bearer twin-synthetic-test`. Require 200 and a string in `response`, then repeat with a wrong key and require 401. The service ignores account environment variables. Ping creates no state.
 5. Run `cargo test --frozen` for all tests or `cargo test --frozen --test bootstrap` for the process and HTTP checks. The [suite](tests/bootstrap.rs) starts isolated processes in temporary workspaces. One test also builds a clean copy to exercise the launcher, route registration and duplicate detection. Build time is separate from the five-second readiness limit and three-second HTTP timeout.
 
+## Watch a bill
+
+Run these commands from the repository root with the cache and toolchain above. The profile settings reuse a smaller build on machines with limited disk space.
+
+```sh
+export CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+cargo build --frozen -j 2 --bin orb-twin
+```
+
+**Inline** is the default. Run `target/debug/orb-twin --port 18765` and open [the monitor](http://127.0.0.1:18765/monitor/). The run starts empty. Open **Saved runs** for the embedded seven-unit replay. Stop the service with Ctrl-C.
+
+**Queued** runs can be explored directly in the [four-worker integration test](tests/live_billing/queued.rs). No browser driver is needed for manual use.
+
+```sh
+ORB_BILLING_STEP=1 cargo test --frozen -j 2 --test live_billing \
+  work::queued::four_worker_billing_timeline -- --exact --nocapture
+```
+
+Open the printed loopback `/monitor/` URL while the terminal shows the 100-credit grant. Press **Enter in the terminal** to advance one reading. Select a waiting row to inspect its stage and trace. Follow 40 calls over HTTP, five from local S3, a duplicate over HTTP and 15 more calls. The test also replays the 40- and 15-call requests with their original request keys. Each replay leaves usage unchanged.
+
+At the crossing, a signed delivery gets `503` and then `204` five virtual seconds later. The final reading shows 60 March calls and $5.00 due. Press Enter once more to finish and stop the process. Ctrl-D at a prompt runs the remaining checks without pausing.
+
+The browser is read-only. **Pause view** holds the display while the test can continue. For a service you drive yourself, use [private controls](#private-runtime-controls) with `settings.execution.mode` set to `queued` and `workers` set to 1–8. The [stage diagram](ARCHITECTURE.md#queued-billing-stages) explains which results are visible at each stop.
+
+### Verify both execution modes
+
+These are synthetic loopback tests. They use Twin's own offline policy, a local S3 fixture and a signed receiver. Run the following in the same shell. Each capture requires a fresh directory.
+
+```sh
+proof=$(mktemp -d "$PWD/target/billing.XXXXXX")
+cargo test --frozen -j 2 --test s3 billing_matrix:: -- --test-threads=1 --nocapture
+ORB_LIVE_CAPTURE_DIR="$proof" cargo test --frozen -j 2 --test live_billing \
+  work::queued:: -- --test-threads=1 --nocapture
+cargo test --frozen -j 2 --test runtime --test release --test live_billing --test s3 \
+  --test webhooks --test telemetry --test telemetry_runtime --test events_vcr \
+  -- --test-threads=2 --nocapture
+```
+
+| Check | Expected evidence |
+| --- | --- |
+| [Billing matrix](tests/s3/billing_matrix.rs) | HTTP, JSONL and CSV each run inline and queued with one and four workers. Each of the nine combinations checks both the $115.56 settlement and the $5.00 overage against inline HTTP. A separate mixed run delays the first report, fails posting, restarts with a smaller pool, restores and retries delivery. |
+| [Timeline](tests/live_billing/timeline.rs) | `timeline-1.json` and `timeline-4.json` join 24 readings to the corresponding `queued-stages.json` and `queued-stages-4.json` frames and `telemetry-1.jsonl` and `telemetry-4.jsonl` spans. Read the timeline files directly. The monitor's saved-run reader takes VCR or release traces. |
+| Failure and recovery suites | [Queue capacity](tests/s3/queued.rs), [overlap and process death](tests/release/queued_workers.rs), [clock and restart](tests/runtime/workers.rs), [generation fencing](tests/runtime/queued.rs), [signed retries](tests/webhooks.rs), [offline enforcement and blocked export](tests/telemetry_runtime/joined.rs). |
+
+Use the timeline's `time` and `virtual_wait_ms` for simulated UTC and queue delay. `observed_ms` measures elapsed time through REST verification since receiver setup. `received_ms` uses that same monotonic origin immediately after reading the signed body. Both include any interactive pauses. [OpenTelemetry](TELEMETRY.md) reports real processing and notification lag separately. Compare the business results and causal order across runs. Trace IDs, generation, worker samples and elapsed times vary.
+
+For automated browser checks, provision [Node, Chrome and Puppeteer](tests/monitor/README.md#offline-verification) and set `HALLMARK_PUPPETEER` to the directory containing `node_modules`. The [preview test](tests/live_billing/preview.test.mjs) advances the same Rust process only after checking Chrome's WebSocket cursor and rendered readings. The monitor suite also covers the held worker, disconnection, replay and keyboard navigation.
+
+```sh
+mkdir "$proof/browser"
+ORB_LIVE_CAPTURE_DIR="$proof/browser" MONITOR_SHOTS="$proof/browser" \
+  node --test tests/live_billing/preview.test.mjs
+MONITOR_SHOTS="$proof/browser" node --test --test-concurrency=1 tests/monitor/*.test.mjs
+```
+
 ## Reproducibility
 
 [Cargo.toml](Cargo.toml) and [Cargo.lock](Cargo.lock) select Hyper HTTP/1 on a single-threaded Tokio runtime, Serde JSON, rusqlite with bundled SQLite 3.55.0 and jiff-tzdb with embedded IANA 2026c. Rust and Cargo cover the service and integration harness. The embedded data keeps the timezone version independent of the host. Startup checks the linked SQLite version and the fixture timezone. SQLite replaces the prior runtime's 3.53.4 build. The [runtime](src/runtime/mod.rs) uses bundled SQLite for disposable and persistent runs.
@@ -110,21 +165,26 @@ The [delivery tests](tests/s3/delivery.rs) exercise these twin-specific conventi
 
 These controls and storage policies are local choices for synthetic tests. The default launcher initializes one in-memory run named `default` without a control socket. Run `cargo test --frozen --test runtime` for the [process tests](tests/runtime.rs). The [control client](tests/common/control.rs) starts a separate process and temporary workspace per scope.
 
+For [local OpenTelemetry capture](TELEMETRY.md), pass `--telemetry PATH` alongside `--control DIR` and initialize with `settings.execution.mode` set to `queued`. Choose a fresh file for each process. The service keeps its offline policy.
+
 For controlled execution, pass `--control DIR` with a **new** directory in a trusted local parent. The service creates DIR with mode 0700 and reports the Unix socket path in `control`. A relative path uses the service working directory. Use a fresh directory on restart. The harness removes its temporary workspace after the process exits. To retain state between processes, also pass `--database PATH` naming a dedicated local SQLite file outside the disposable directory. Use only synthetic data. Anyone with access to the file can read stored state.
 
 With controls enabled, readiness means the listeners are available. HTTP returns 401 until initialization. Send one newline-terminated JSON object per connection, up to 65,536 bytes including the newline. Read one JSON line in reply. Each request requires a `scope` object containing `run`, `account` and `mode` (test or simulated live), plus a `command` object containing `op` and its arguments. The process binds to one scope on initialization. Separate processes can use the same file. Run IDs, account names, labels and seeds accept 1–64 ASCII letters, digits, dots, underscores or hyphens.
 
 | Operation | Arguments and effects |
 |---|---|
-| `initialize` | Require `revision` equal to `synthetic-1`. Optional `settings` accepts `seed`, UTC `clock`, IANA `timezone`, synthetic `keys` starting with `twin-`, and maps named `permissions`, `grace_seconds`, `flags` and `providers`. Returns the effective fixture, fingerprint and base URL. Check this fingerprint after custom settings and then check ping. Reopening a scope requires the same fingerprint. |
+| `initialize` | Require `revision` equal to `synthetic-1`. Optional `settings` accepts `seed`, UTC `clock`, IANA `timezone`, synthetic `keys` starting with `twin-`, [`execution`](ARCHITECTURE.md#queued-scheduler-contract), and maps named `permissions`, `grace_seconds`, `flags` and `providers`. Returns the effective fixture, fingerprint and base URL. Check this fingerprint after custom settings and then check ping. Reopening a scope requires the same fingerprint. |
+| `workers`, `hold`, `release` | Inspect pool capacity, claims and peak concurrency. Hold one non-webhook `stage` before publication, then release it from another connection. An optional [automatic clock](ARCHITECTURE.md#bounded-workers-and-clock-ownership) excludes manual clock commands until process exit. |
+| `pause`, `resume`, `delay`, `step` | Control a queued `stage`. Delay applies `seconds` to new jobs. Step takes no arguments and runs at most one eligible job at the current time. See [ordering and controls](ARCHITECTURE.md#controls-and-ordering). |
 | `revoke` | Supply a configured synthetic `key`. Its hash is revoked immediately in the current scope, including on reopened runs. Reset and restore include revocations. |
 | `checkpoint`, `restore` | Use a unique `label` to save a snapshot. Restore by label to replace all live state, including receiver observations, scripted outcomes and ID allocation. Labels stay immutable until reset. |
 | `reset` | Supply the fixture `revision` to return to the original clock and empty state, deleting the scope's checkpoints. |
 | `advance` | Supply an absolute RFC 3339 UTC `to` ending in Z. Run all work through that instant, including new jobs. Earlier instants fail. |
 | `drain` | Supply a nonnegative `limit` up to 100,000. Run only jobs due now. Both clock commands report count, current instant and next due instant. Reaching the bound with work still due commits completed jobs and returns `job_limit` with the pending trace. Advance uses 100,000. |
-| `arrange` | Replace `outcomes` for `operation` equal to `adjust`, `deliver`, `http`, `s3_read` or `s3_ack`. Consume `timeout`, `rejection` or `success` in order, then default to success. HTTP rejection returns 429. HTTP timeout returns 408 before dispatch. Delivery timeout occurs after receipt. |
+| `arrange` | Replace `outcomes` for `operation` equal to `adjust`, `deliver`, `http`, `s3_read`, `s3_ack` or `stage` (supply a queued stage name in `stage`). Consume `timeout`, `rejection` or `success` in order, then default to success. HTTP rejection returns 429. HTTP timeout returns 408 before dispatch. Delivery timeout occurs after receipt. |
 | `adjust` | Private fixture only. Supply a `request` with a replay `key`, synthetic `customer`, signed integer `delta` and optional ordered `steps`. Each step supplies `delay_seconds` relative to the preceding step and signed `priority`. The adjustment changes one fixture balance and queues a callback. Each step queues a callback and schedules its successor. |
 | `inspect` | Optional `query` accepts a `correlation` or `customer` plus inclusive `from` and exclusive `until`. Filters trace rows. Balance and replay count are scope totals. Callback contents appear only as hashes. |
+| `telemetry_flush` | Collect local SDK metrics and request a writer flush. Returns `enabled`, `flushed` and the cumulative number of `dropped` records. |
 
 The initial readiness fingerprint describes the bootstrap fixture. The effective fingerprint also covers the selected account, mode, settings and hashed credentials. The run ID stays outside both digests. Check replies for `error` before using them. Malformed commands return `invalid_command`. Invalid scope, conflicting inputs and storage failures return `control_rejected` without echoing the request. Injected adjustment failures return `transaction_failed`.
 

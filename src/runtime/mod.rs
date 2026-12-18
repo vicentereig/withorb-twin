@@ -1,17 +1,17 @@
 //! Small synthetic runs fit in a single versioned SQLite row. A checkpoint
 //! copies that row, so new domains cannot accidentally omit part of a restore.
+mod capture;
 mod control;
 pub(crate) mod live;
 mod reservation;
 mod scheduler;
-pub(crate) use scheduler::Outcome;
 
 use crate::fixture::{Fixture, Startup, sha256};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 pub use control::Control;
 use rusqlite::{Connection, TransactionBehavior, params};
-pub use scheduler::{JobKind, State};
+pub use scheduler::{Cause, JobKind, Outcome, Stage, StageEvent, StageInput, State, Transition};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -52,6 +52,7 @@ struct Permissions {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
+    execution: scheduler::Execution,
     seed: Option<String>,
     clock: Option<String>,
     timezone: Option<String>,
@@ -83,6 +84,7 @@ impl Scope {
 }
 
 struct Run {
+    workers: scheduler::Workers,
     s3: Option<crate::s3::SyncConfig>,
     scope: Scope,
     key: String,
@@ -96,6 +98,7 @@ struct Run {
 impl Run {
     fn new(base: &Startup, scope: Scope, mut settings: Settings) -> Result<Self> {
         let key = scope.key()?;
+        settings.execution.validate()?;
         crate::providers::validate(&settings.providers)?;
         let mut fixture = base.fixture.clone();
         fixture.insert("account".into(), scope.account.clone());
@@ -127,6 +130,9 @@ impl Run {
         // Preserve the bootstrap digest for an unmodified fixture. Run IDs and
         // ephemeral transport addresses are deliberately outside the digest.
         let mut identity = serde_json::to_value(&fixture)?;
+        if settings.execution.queued() {
+            identity["execution"] = serde_json::to_value(&settings.execution)?;
+        }
         if keys != ["twin-synthetic-test"] {
             identity["keyHashes"] = json!(credentials);
         }
@@ -142,6 +148,7 @@ impl Run {
         }
         let fingerprint = sha256(&serde_json::to_vec(&identity)?);
         Ok(Self {
+            workers: scheduler::Workers::new(&settings.execution),
             s3: settings
                 .providers
                 .get("s3")
@@ -160,6 +167,7 @@ impl Run {
 
 #[derive(Clone)]
 pub struct Runtime {
+    capture: capture::Capture,
     pub(crate) costs: Arc<crate::costs::Cache>,
     live: Arc<live::Hub>,
     db: Arc<Mutex<Connection>>,
@@ -168,9 +176,14 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    fn initialize(db: Arc<Mutex<Connection>>, run: Run) -> Result<Self> {
+    fn initialize(
+        db: Arc<Mutex<Connection>>,
+        run: Run,
+        sdk: crate::telemetry::Telemetry,
+    ) -> Result<Self> {
         let run = Arc::new(run);
         let runtime = Self {
+            capture: capture::Capture::new(sdk),
             live: Arc::new(live::Hub::new(run.clone())?),
             costs: Arc::default(),
             reservations: Arc::default(),
@@ -185,14 +198,24 @@ impl Runtime {
                 params![
                     run.key,
                     run.fingerprint,
-                    serde_json::to_vec(&State::new(run.anchor, &run.fingerprint))?
+                    serde_json::to_vec(&State::new(run))?
                 ],
             )?;
             let initial = runtime.load(tx, "")?;
+            initial.sample_queue(&runtime.capture);
             batch.replace(&initial, serde_json::to_vec(&initial)?);
             Ok(())
         })?;
         Ok(runtime)
+    }
+
+    pub async fn shutdown(&self) {
+        self.run.workers.stop();
+        let _idle = self.run.workers.driver.lock().await;
+        let sdk = self.capture.sdk();
+        let _ =
+            tokio::task::spawn_blocking(move || sdk.flush(std::time::Duration::from_millis(500)))
+                .await;
     }
 
     pub fn fixture(&self) -> &Fixture {
@@ -279,13 +302,19 @@ impl Runtime {
             .lock()
             .map_err(|_| anyhow::anyhow!("Store unavailable"))?;
         let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = f(&mut tx, &mut batch)?;
-        tx.commit()?;
+        let result = f(&mut tx, &mut batch).and_then(|value| {
+            tx.commit()?;
+            Ok(value)
+        });
+        // A successful outer transaction can still discard a dry run, replay
+        // or failed adjustment savepoint. Only a published snapshot counts.
+        self.capture.settle(result.is_ok() && batch.bytes.is_some());
+        let result = result?;
         self.live.publish(batch);
         Ok(result)
     }
 
-    fn load(&self, db: &Connection, label: &str) -> Result<State> {
+    fn snapshot_bytes(&self, db: &Connection, label: &str) -> Result<Vec<u8>> {
         let bytes: Vec<u8> = db
             .query_row(
                 "SELECT state FROM twin_v1 WHERE scope=?1 AND label=?2 AND fingerprint=?3",
@@ -293,7 +322,13 @@ impl Runtime {
                 |r| r.get(0),
             )
             .context("Unknown checkpoint or incompatible fixture")?;
-        Ok(serde_json::from_slice(&bytes)?)
+        Ok(bytes)
+    }
+
+    fn load(&self, db: &Connection, label: &str) -> Result<State> {
+        let mut state: State = serde_json::from_slice(&self.snapshot_bytes(db, label)?)?;
+        state.attach_capture(&self.capture);
+        Ok(state)
     }
 
     fn save(&self, db: &Connection, state: &State) -> Result<Vec<u8>> {
@@ -304,6 +339,7 @@ impl Runtime {
                 params![&bytes, self.run.key, self.run.fingerprint],
             )? == 1
         );
+        state.sample_queue(&self.capture);
         Ok(bytes)
     }
 
@@ -369,14 +405,22 @@ impl Runtime {
         })
     }
 
+    // Derive the fence from the live row under the SQLite writer. A checkpoint
+    // can contain the same job IDs and a generation older than any active I/O.
+    fn replace(&self, tx: &Connection, batch: &mut live::Batch, mut state: State) -> Result<()> {
+        state.generation = self
+            .load(tx, "")?
+            .generation
+            .checked_add(1)
+            .context("Generation overflow")?;
+        self.costs.clear();
+        batch.replace(&state, self.save(tx, &state)?);
+        Ok(())
+    }
+
     fn restore(&self, label: &str) -> Result<()> {
         ensure!(valid_name(label));
-        self.write_observed(|tx, batch| {
-            self.costs.clear();
-            let state = self.load(tx, label)?;
-            batch.replace(&state, self.save(tx, &state)?);
-            Ok(())
-        })
+        self.write_observed(|tx, batch| self.replace(tx, batch, self.load(tx, label)?))
     }
 
     fn reset(&self, revision: &str) -> Result<()> {
@@ -386,10 +430,7 @@ impl Runtime {
                 "DELETE FROM twin_v1 WHERE scope=?1 AND label<>''",
                 [&self.run.key],
             )?;
-            self.costs.clear();
-            let state = State::new(self.run.anchor, &self.run.fingerprint);
-            batch.replace(&state, self.save(tx, &state)?);
-            Ok(())
+            self.replace(tx, batch, State::new(&self.run))
         })
     }
 }

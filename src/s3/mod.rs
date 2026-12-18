@@ -10,7 +10,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub(crate) use delivery::deliver;
+pub(crate) use delivery::{Parsed, deliver, parse_file};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -111,11 +111,21 @@ struct Message {
     visible: Instant,
     receipt: Option<String>,
     offset: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waiting_for: Option<usize>,
     #[serde(default)]
     finished: bool,
 }
 
 impl Storage {
+    pub(crate) fn waiting_for(&self, id: &str) -> usize {
+        self.messages
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(|m| m.waiting_for)
+            .unwrap_or_default()
+    }
+
     fn release(&mut self, version: &str) {
         if !self.messages.iter().any(|m| m.id == version)
             && !self.current.values().any(|v| v == version)
@@ -163,6 +173,7 @@ fn put(state: &mut State, f: &Fixture, bucket: &str, key: &str, bytes: &[u8]) ->
             visible: now,
             receipt: None,
             offset: 0,
+            waiting_for: None,
             finished: false,
         });
         state.schedule(now, 0, &id, None, JobKind::S3)?;

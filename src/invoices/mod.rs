@@ -14,7 +14,7 @@ use crate::{
     http::{self, Input, Reply, Routes},
     ledger, licenses, payments,
     rating::{self, Amount, Line, decimal, display},
-    runtime::{Instant, Runtime, State},
+    runtime::{Instant, Runtime, Stage, State},
     subscriptions::{
         self, Calendar, Cycle, Interval, Subscription,
         fixture::{money, number},
@@ -134,6 +134,28 @@ impl<'a> Config<'a> {
     pub(crate) fn runtime(r: &'a Runtime) -> Self {
         Self::new(r.providers(), r.grace_seconds())
     }
+}
+
+/// Read the same committed invoice projection for REST and the live monitor.
+/// The caller selects which fields to expose.
+pub(crate) fn monitor_upcoming(
+    state: &State,
+    sub: &Subscription,
+    providers: &BTreeMap<String, Value>,
+    grace: &BTreeMap<String, u32>,
+) -> Result<Option<Value>> {
+    let cfg = Config::new(providers, grace);
+    let schedule = recurring::Schedule::new(state, sub, &cfg)?;
+    let Some((&k, g)) = schedule
+        .groups
+        .iter()
+        .find(|((at, _, _), _)| *at > state.now())
+    else {
+        return Ok(None);
+    };
+    let mut doc = schedule.render(k, g, false, None)?.doc;
+    doc["target_date"] = doc.as_object_mut().unwrap().remove("invoice_date").unwrap();
+    Ok(Some(doc))
 }
 
 pub(crate) fn details(doc: &mut Value, c: &Value) {
@@ -268,6 +290,7 @@ fn calculate(state: &State, doc: &mut Value, cfg: &Config) -> Result<(InvoiceDif
 }
 
 fn issue(state: &mut State, doc: &mut Value, cfg: &Config) -> Result<()> {
+    ensure!(!pending_usage(state, doc)?, "Usage is still processing");
     let (diff, tax) = calculate(state, doc, cfg)?;
     diff.apply(state)?;
     settle(state, doc, None, tax, cfg)
@@ -398,11 +421,20 @@ pub(crate) fn freeze(state: &mut State, doc: &mut Value, notify: bool) -> Result
 /// boundary, and HTTP calls it before committing a successful write.
 pub(crate) fn reconcile(state: &mut State, r: &Runtime) -> Result<()> {
     let cfg = Config::runtime(r);
+    if state.pending_wake(None).is_none() {
+        drafts(state, &cfg)?;
+    }
+    payments::reconcile(state, cfg.payments)?;
+    crate::providers::schedule_sweep(state, r)?;
+    crate::alerts::reconcile(state, r.providers(), r.grace_seconds())
+}
+
+fn drafts(state: &mut State, cfg: &Config) -> Result<()> {
     if state
         .resources
         .keys()
         .any(|k| k.starts_with(subscriptions::PREFIX))
-        && let Some(at) = crate::events::effective(state)?
+        && let Some(at) = crate::events::for_stage(state, Stage::Invoice)?
             .iter()
             .filter_map(|e| instant(&e["timestamp"]).ok())
             .filter(|t| *t > state.now())
@@ -418,7 +450,7 @@ pub(crate) fn reconcile(state: &mut State, r: &Runtime) -> Result<()> {
     for sid in subs {
         if let Some(sub) = subscriptions::load(state, &sid)? {
             crate::alerts::producers::lifecycle(state, &sub)?;
-            let diff = InvoiceDiff::refresh(state, &sub, &cfg)?;
+            let diff = InvoiceDiff::refresh(state, &sub, cfg)?;
             diff.apply(state)?;
         }
     }
@@ -461,19 +493,20 @@ pub(crate) fn reconcile(state: &mut State, r: &Runtime) -> Result<()> {
         if doc["will_auto_issue"] == true {
             let at = instant(&doc["eligible_to_issue_at"])?;
             if at <= state.now() {
-                auto_issue(state, &mut doc, &cfg)?;
+                auto_issue(state, &mut doc, cfg)?;
             } else {
                 state.wake_invoice(at)?;
             }
         }
         state.resources.insert(key(&i), doc);
     }
-    payments::reconcile(state, cfg.payments)?;
-    crate::providers::schedule_sweep(state, r)?;
-    crate::alerts::reconcile(state, r.providers(), r.grace_seconds())
+    Ok(())
 }
 
 fn auto_issue(state: &mut State, doc: &mut Value, cfg: &Config) -> Result<()> {
+    if pending_usage(state, doc)? {
+        return Ok(());
+    }
     let mut candidate = doc.clone();
     match calculate(state, &mut candidate, cfg) {
         Ok((diff, tax)) => {
@@ -485,6 +518,49 @@ fn auto_issue(state: &mut State, doc: &mut Value, cfg: &Config) -> Result<()> {
         Err(_) => issue_failed(state, doc)?,
     }
     Ok(())
+}
+
+/// A report on another subscription can still consume this payer's pool.
+/// Hold usage closes through the cut until the affected books and drafts
+/// agree. A later invoice publication rechecks eligibility without polling.
+fn pending_usage(state: &State, doc: &Value) -> Result<bool> {
+    if !state.is_queued()
+        || !array(&doc["line_items"])
+            .iter()
+            .any(|l| l["price"]["price_type"] == "usage_price")
+    {
+        return Ok(false);
+    }
+    let cut = instant(&doc["service_period_end"])?;
+    if state
+        .pending_wake(doc["customer"]["id"].as_str())
+        .is_some_and(|at| at < cut)
+    {
+        return Ok(true);
+    }
+    let reports = crate::events::pending_invoice(state)?;
+    if reports.is_empty() {
+        return Ok(false);
+    }
+    for (k, row) in &state.resources {
+        if let Some(sid) = k.strip_prefix(subscriptions::PREFIX)
+            && row["customer"]["id"] == doc["customer"]["id"]
+            && let Some(sub) = subscriptions::load(state, sid)?
+            && !sub
+                .usage(state.now())?
+                .candidates(
+                    state,
+                    reports
+                        .iter()
+                        .copied()
+                        .filter(|r| crate::events::occurrence(r).is_some_and(|t| t < cut)),
+                )?
+                .is_empty()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn issue_failed(state: &mut State, doc: &mut Value) -> Result<()> {

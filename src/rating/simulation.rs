@@ -186,7 +186,7 @@ pub fn simulate(
         cohort.push(subscriptions::load(state, id)?.context("subscription")?);
     }
     let mut rows = vec![];
-    for event in events::effective(state)? {
+    for event in events::for_stage(state, crate::runtime::Stage::Rating)? {
         if let Some(customer) = events::customer(state, event) {
             let row = Row::new(event, key(&customer, "id")?.to_owned())?;
             if (start..end).contains(&row.at) {

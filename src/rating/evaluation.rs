@@ -309,7 +309,7 @@ fn evaluate(input: &Input, state: &State) -> Result<Vec<Value>> {
     let events = if preview {
         list(&body["events"])?.iter().collect()
     } else {
-        events::effective(state)?
+        events::for_stage(state, crate::runtime::Stage::Rating)?
     };
     let mut rows = vec![];
     for event in events {
