@@ -1,6 +1,6 @@
-# Offline capture preparation
+# Local Orb Twin integration tests
 
-**Hosted execution is blocked.** No approval, verified disposable test account or account settings were supplied. The callback receiver runs on loopback. There is no hosted recorder, environment key lookup, SDK, external transport or hosted CI job. All requests, identifiers and expectations here are synthetic.
+Run all seven scenarios against the digital twin. No Orb account, API key or external service is required. The twin and callback receiver listen on loopback. All requests, identifiers and expected responses are synthetic. Keep the tests offline and use only the local fixtures.
 
 Run from the repository root with the shared Cargo cache.
 
@@ -16,7 +16,7 @@ All seven cases have hand-authored synthetic tapes covering 34 request templates
 
 Each driver expands the manifest independently for [strict playback](../vcr/strict.rs). It then compares allowlisted replies from a fresh loopback twin, repeats after restoring an empty checkpoint and checks an isolated process in parallel with the same keys. Each run provisions its own fixtures before step 1. The count excludes setup, private clock commands, extra safety and cleanup reads, polling retries, deliveries and negative controls. Dropping each process discards its temporary state. No live settings or responses have been verified.
 
-| Synthetic tape | Steps | What the local checks establish | What still needs hosted evidence |
+| Synthetic tape | Steps | What the local checks establish | Behavior outside the local checks |
 | --- | ---: | --- | --- |
 | [Balance retry](balance.json) · ORB-47 | 11 | A USD 3.00 increment, a same-key 4.00 conflict and an exact retry leave one adjustment and 3.00. | Conflict fields and key echo, timestamp and decimal representation. |
 | [Repricing](usage/repricing.json) · ORB-55 | 10 | Two distinct events survive a batch retry. Usage moves from 10 to 11 and the subtotal from USD 5.00 to 5.10. | Report ordering and convergence after retry. |
@@ -35,14 +35,3 @@ The [usage tests](../probe_usage.rs) and [effect tests](../probe_effects.rs) use
 [The projector](sanitize.rs) binds payer and key before checking echoes. It maps transaction, invoice, credit note and cursor references in memory. It preserves nullable field presence, ordering, date offsets and decimal strings. Unfamiliar problem text becomes `[withheld]` while reviewed status, code and field presence remain available for comparison. Unexpected statuses, changed identities and missing or duplicate markers fail the check. Raw samples are never stored.
 
 [The separate observation validator](balance_observation.rs) accepts only a digest-pinned synthetic balance profile. It verifies source and fixture provenance, settings, seed, versions, request offsets, canonical projections and creation bounds without modifying the original tape. The step 11 ending balance change from 3.00 to 7.00 is an injected negative control. Its report includes reviewed values, owner, classification, digest and retest reference. No hosted mismatch or fix is claimed.
-
-## Prerequisites for any later observation
-
-Follow [the recording protocol](../../spec/testing.md#proposed-vcr-protocol-for-local-runs-and-github-actions) in a separately authorized session outside CI.
-
-1. Obtain explicit authorization for the account, probe list, writes, receiver use and cleanup. Independently verify a disposable test account and a least-privilege test credential with known provenance. A ping, key prefix or dry run cannot establish mode. Restrict any future client to the published API origin, disable redirects, implicit retries and raw logging. Verify the prearranged synthetic payer by ID, namespace, currency and disabled delivery and collection flags **before writes**. Stop on any uncertainty.
-2. Record the test account alias, actual flags, provider sandbox, plan and metric versions, quota class, timezone, grace, API and client versions, fixture digest, UTC anchor and elapsed offsets. Materialize dates once relative to that anchor, preserving local billing boundaries. Use a fresh synthetic namespace for each case. Disable mail, exports, production payments and unrelated integrations. The private advance command exists only on the twin.
-3. Treat each unverified prerequisite as a coverage gap. In particular, pending changes, issued-period replacement, threshold pricing, an approved owned HTTPS receiver and a verified Stripe sandbox mapping remain unverified. Skip affected probes if unavailable. Never substitute a live provider or treat an unavailable feature as a pricing result.
-4. Pace below the applicable quota. For each asynchronous read allow at most six attempts spaced five seconds apart within 30 seconds. Preserve intermediate observations in order. Require the terminal read before continuing. On timeout, record an unresolved result and stop dependent writes. On rejection, preserve status, problem fields, relevant response headers and unchanged-state reads. Track owned IDs and clean up only those fixtures, even after errors.
-5. Review each projection for the approved hosted fields before recording. Verify callback signatures against raw bytes in memory, retain separate sanitized delivery evidence, and re-sign only with synthetic keys offline. Never save raw traffic, aliases-to-real-ID tables, PII, links, provider tokens or receiver secrets. Scan and review sanitized output before accepting it. [The callback test](effects/callback.rs) re-signs the projected business messages offline and rejects altered bytes and timestamps.
-6. Keep the original synthetic provenance intact. The current harness accepts only synthetic metadata. Coordinate a reviewed hosted provenance format with ORB-33 before importing any observation. Replay against strict playback and a clean twin under the recorded settings. For each first difference record the case, one-based step, UTC instant, field, reviewed safe expected and actual projections, owner and classification (documentation conflict, implementation defect, configuration difference or awaiting evidence). Withhold unreviewed values. Link the fix and retest against the same sanitized digest. No hosted differences have been observed.
