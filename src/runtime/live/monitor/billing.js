@@ -139,9 +139,12 @@ export function workFields(e, worker) {
     case 'threshold': return [['Alert', e.alert_id], ['Below', amount(e.threshold, e.currency)],
       ['State', alertState(e)]];
     case 'overage': return [['Status', e.status], ['Target date', dateTime(e.target_date)],
-      ['Invoice', e.invoice_id], ['Line', e.line_id],
+      ['Price', e.price_name], ['Invoice', identifier(e.invoice_id)], ['Line', identifier(e.line_id)],
       ['Adjusted subtotal', amount(e.adjusted_subtotal, e.pricing_unit)],
-      ['Applied', amount(e.credits_applied, e.pricing_unit)], ['Uncovered', amount(e.amount, e.currency)]];
+      ['Applied', amount(e.credits_applied, e.pricing_unit)],
+      ['Conversion', e.uncovered_units != null && e.conversion_rate != null
+        ? amount(e.uncovered_units, e.pricing_unit) + ' × ' + amount(e.conversion_rate, e.currency) : null],
+      ['Uncovered', amount(e.amount, e.currency)]];
     default: return [];
   }
 }

@@ -1,24 +1,10 @@
 import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
-import {createHmac} from 'node:crypto';
-import {once} from 'node:events';
-import {createServer} from 'node:http';
-import {createRequire} from 'node:module';
-import {connect} from 'node:net';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {cassette, scope, twin} from './twin.mjs';
-
-const require = createRequire(import.meta.url);
-const puppeteer = require(require.resolve('puppeteer-core', {
-  paths: [process.env.HALLMARK_PUPPETEER, process.cwd()].filter(Boolean),
-}));
-const chrome = process.env.CHROME_PATH || (process.platform === 'darwin'
-  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/chromium');
-const phone = {width: 390, height: 844};
-const desktop = {width: 1440, height: 900};
-const at = seconds => new Date(Date.parse(cassette.anchor) + seconds * 1000).toISOString().replace('.000Z', 'Z');
+import {cassette} from './twin.mjs';
+import {at, desktop, open, phone, receiver, s3} from './visual.mjs';
 
 function review(local) {
   if (!process.env.MONITOR_REVIEW) return;
@@ -42,75 +28,6 @@ async function checkFocus(page) {
   }));
   assert.ok(left >= 7 && textLeft >= left, JSON.stringify({left, textLeft}));
   assert.match(shadow, /-4px.*-7px/);
-}
-
-async function open(t, execution, options) {
-  const local = await twin({execution, ...options});
-  t.after(() => local.close());
-  const browser = await puppeteer.launch({executablePath: chrome, headless: true});
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  const errors = [];
-  let documents = 0;
-  page.on('pageerror', e => errors.push(e.message));
-  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
-  page.on('request', r => {
-    if (r.isNavigationRequest()) documents++;
-    if (!r.url().startsWith(local.url) && !r.url().startsWith('data:')) errors.push(r.url());
-  });
-  page.setDefaultTimeout(6000);
-  await page.setViewport(phone);
-  await page.emulateMediaFeatures([{name: 'prefers-reduced-motion', value: 'reduce'}]);
-  await page.goto(local.url);
-  const text = s => page.$eval(s, n => n.innerText);
-  async function wait(s, value) {
-    try {
-      await page.waitForFunction((sel, part) => document.querySelector(sel)?.innerText.includes(part), {}, s, value);
-    } catch (e) {
-      throw Error(s + ' expected ' + value + '\n' + await text('body') + '\n' + errors.join('\n'), {cause: e});
-    }
-  }
-  await wait('#status', 'Live');
-  async function shot(label) {
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    if (process.env.MONITOR_SHOTS) {
-      await page.screenshot({path: join(process.env.MONITOR_SHOTS, label + '.png')});
-    }
-  }
-  const done = async () => {
-    assert.deepEqual(errors, []);
-    assert.equal(documents, 1);
-  };
-  return {local, page, text, wait, shot, done};
-}
-
-// As in tests/webhooks/receiver.rs, the private socket carries real signed HTTP
-// after the attach reply. This server never listens on a network interface.
-async function receiver(t, local, eventType, reply) {
-  const url = 'https://receiver.example.invalid/monitor';
-  const endpoint = await local.create('/webhook_endpoints', {
-    url, enabled_event_types: [eventType], payload_style: 'expanded',
-  });
-  const socket = connect(local.control);
-  t.after(() => socket.destroy());
-  socket.write(JSON.stringify({scope, command: {op: 'webhook_receiver', url}}) + '\n');
-  const [response] = await once(socket, 'data', {signal: AbortSignal.timeout(3000)});
-  assert.deepEqual(JSON.parse(response.toString()), {attached: true});
-  const received = [];
-  const server = createServer(async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const raw = Buffer.concat(chunks);
-    const mac = createHmac('sha256', endpoint.secret).update('v1:' + req.headers['x-orb-timestamp'] + ':').update(raw);
-    assert.equal(req.headers['x-orb-signature'], 'v1=' + mac.digest('hex'));
-    const payload = JSON.parse(raw);
-    assert.equal(payload.type, eventType);
-    received.push(payload);
-    res.writeHead(await reply(received.length));
-    res.end();
-  });
-  server.emit('connection', socket);
-  return received;
 }
 
 async function setup(local) {
@@ -501,12 +418,7 @@ test('pool and threshold selection stay scoped and survive an unrelated commit',
 test('four workers, delayed HTTP and S3 usage, signed retry and invoice agree with REST at each commit',
   {timeout: 110000}, async t => {
     const {local, page, text, wait, shot, done} = await open(t, {mode: 'queued', workers: 4}, {
-      telemetry: true, s3: {
-        bucket: 'source-bucket', dead_letter_bucket: 'fail-bucket', region: 'eu-west-1',
-        queue_arn: 'arn:aws:sqs:eu-west-1:000000000000:orb-events',
-        source_access: ['s3:ListBucket', 's3:GetObject', 's3:GetObjectAcl'],
-        dead_letter_access: ['s3:ListBucket', 's3:GetObject', 's3:GetObjectAcl', 's3:PutObject', 's3:PutObjectAcl'],
-      },
+      telemetry: true, s3,
     });
     const {credits, usage, report, upload, upcoming, alert} = await setup(local);
     const received = await receiver(t, local, 'customer.credit_balance_dropped', n => n === 1 ? 500 : 204);
@@ -783,6 +695,7 @@ test('owner collision, mixed batches and later reports cannot label another cust
   await wait('.delivery', 'Run-wide');
   await wait('.position .job', 'Run-wide');
   assert.equal(await page.$('.cut.waiting'), null);
+  assert.doesNotMatch(await text('#feed'), /POST \/ingest/);
   assert.equal(await page.$('#feed [data-kind="delivery.pending"]'), null);
   assert.equal(await page.$('#feed [data-kind="job.enqueued"]'), null);
   await page.click('[data-kind="usage.accepted"]');

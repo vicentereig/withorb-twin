@@ -63,11 +63,12 @@ export async function twin({controlled = true, outcomes = ['declined', 'succeede
     }
     return {
       close, command, request, control, url: new URL('/monitor/', baseUrl).href,
-      async putReport(event) {
+      async putReport(events, file = 'calls.jsonl') {
         const endpoint = initialized.s3.endpoint;
         assert.match(endpoint, /^http:\/\/127\.0\.0\.1:\d+\//);
-        const reply = await fetch(endpoint + '/' + s3.bucket + '/calls.jsonl', {
-          method: 'PUT', body: JSON.stringify(event), redirect: 'error', signal: AbortSignal.timeout(8000),
+        const body = Array.isArray(events) ? events.map(e => JSON.stringify(e)).join('\n') + '\n' : JSON.stringify(events);
+        const reply = await fetch(endpoint + '/' + s3.bucket + '/' + file, {
+          method: 'PUT', body, redirect: 'error', signal: AbortSignal.timeout(8000),
         });
         assert.equal(reply.status, 200);
         await reply.arrayBuffer();

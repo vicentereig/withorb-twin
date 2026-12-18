@@ -233,15 +233,25 @@ fn overages(out: &mut Entities, id: Option<&str>, invoice: &Value) {
                 json!("upcoming"),
             )
         };
-        // The invoice already handles tiered conversion, partial billing
-        // and rounding. Never infer a cash charge from a balance delta.
-        put(
-            out,
-            json!({"type":"overage","id":key,"invoice_id":id,"target_date":invoice["target_date"],
-            "line_id":line_id,"customer_id":invoice["customer"]["id"],"subscription_id":invoice["subscription"]["id"],
-            "pricing_unit":unit,"adjusted_subtotal":line["adjusted_subtotal"],"credits_applied":line["credits_applied"],
-            "amount":line["amount"],"currency":invoice["currency"],"status":status}),
-        );
+        let mut row = json!({"type":"overage","id":key,"invoice_id":id,"target_date":invoice["target_date"],
+            "line_id":line_id,"price_name":price["name"],"customer_id":invoice["customer"]["id"],
+            "subscription_id":invoice["subscription"]["id"],"pricing_unit":unit,
+            "adjusted_subtotal":line["adjusted_subtotal"],"credits_applied":line["credits_applied"],
+            "amount":line["amount"],"currency":invoice["currency"],"status":status});
+        // Show the simple conversion only when it exactly explains the
+        // posted line. Never estimate amounts for tiered or partial billing.
+        if let (Some(subtotal), Some(applied), Some(rate), Some(amount)) = (
+            number(&line["adjusted_subtotal"]),
+            number(&line["credits_applied"]),
+            number(&price["conversion_rate"]),
+            number(&line["amount"]),
+        ) && amount > Amount::default()
+            && (&subtotal - &applied) * &rate == amount
+        {
+            row["uncovered_units"] = json!(display(&(subtotal - applied)));
+            row["conversion_rate"] = json!(display(&rate));
+        }
+        put(out, row);
     }
 }
 

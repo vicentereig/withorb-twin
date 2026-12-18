@@ -2,11 +2,11 @@
 
 Orb Twin is a local simulator for testing Orb billing integrations. Send usage events, apply subscription prices and prepaid credits, then inspect the invoice and signed webhooks. The [Rust service](DEVELOPMENT.md) uses bundled SQLite, synthetic credentials and a clock you can control. You can run it without an Orb account.
 
-**Can a retry charge a customer twice?** In the [tiered billing test](tests/release/scenarios.rs#L277), a client reports 150,000 units in two events and submits one event twice. The twin counts each event once. It charges USD 107.00 plus USD 8.56 in tax and settles the invoice with a single USD 115.56 debit from the customer's balance.
+**What happens when chat and a coding agent share 100 credits for a week?** In the [local browser test](tests/monitor/shared-allowance.test.mjs), Juniper Studio sends 30 messages at 1 credit each and runs its coding agent 18 times at 5 credits each. A retry adds nothing. The two meters total 120 credits, so the twin invoices **20 × $0.05 = $1.00**. The customer and billing terms are fictional.
 
-[![Watch two uploads with the same request key leave one event and seven units in Orb Twin](showcase/poster.png)](showcase/github.mp4)
+[![Orb Twin shows 30 messages, 18 agent runs, a duplicate batch and a $1.00 overage](showcase/poster.png)](showcase/github.mp4)
 
-[Watch the live monitor](showcase/github.mp4) (32 seconds, silent) · [Captions](showcase/github.vtt) · [Reproduce the recording](showcase/README.md)
+[Watch the shared allowance](showcase/github.mp4) (52 seconds, silent) · [Captions](showcase/github.vtt) · [Reproduce the recording](showcase/README.md) · [Check the bill](ARCHITECTURE.md#bill-in-credits-and-invoice-the-overage-in-usd)
 
 ## Quickstart
 
@@ -99,9 +99,9 @@ The HTTP response lists events in `data`. Both clients should show one entry wit
 
 Each integration test starts its own twin and sets up its own data. Run a command from the repository root, or run `cargo test --frozen` for the default offline suite.
 
-### [Duplicate usage and invoice retries](tests/release/scenarios.rs#L386)
+### [Duplicate usage and invoice retries](tests/release/scenarios.rs#L326)
 
-The twin deduplicates usage by event key. After a restart, it retries the signed webhook and replays the issue response with the same request key. The invoice stays paid with one debit.
+The twin counts 150,000 units once across retries. The tiered charge of $107.00 plus $8.56 in tax settles with one $115.56 debit. After a restart, the twin retries the signed webhook and replays the issue response with the same request key.
 
 ```sh
 cargo test --frozen --test release scenarios::parallel_restore_and_restart -- --exact
@@ -115,7 +115,7 @@ A drop from 11 to 10 credits triggers a 25-credit top-up that awaits payment. Th
 cargo test --frozen --test alerts strict_balance_and_real_gated_topup -- --exact
 ```
 
-### [Usage corrections](tests/release/scenarios.rs#L500)
+### [Usage corrections](tests/release/scenarios.rs#L650)
 
 A backfill changes 7 units to 9. Reverting restores 7. The ledger follows both changes and the issued invoice stays intact.
 

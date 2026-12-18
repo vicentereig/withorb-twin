@@ -492,6 +492,20 @@ impl Route {
             }
             if self.template == "/ingest" {
                 request["event_id"] = json!(owner["idempotency_key"].as_str());
+                // A duplicate-only batch has no new usage or job to establish
+                // ownership in the monitor. Preserve a unanimous reference,
+                // without attributing mixed batches to their first row.
+                if let Some(rows) = body["events"].as_array()
+                    && rows.len() > 1
+                    && rows.iter().all(|row| {
+                        row["customer_id"] == rows[0]["customer_id"]
+                            && row["external_customer_id"] == rows[0]["external_customer_id"]
+                    })
+                {
+                    for field in ["customer_id", "external_customer_id"] {
+                        request[field] = json!(rows[0][field].as_str());
+                    }
+                }
             }
         }
         let search = (self.template == "/events/search")

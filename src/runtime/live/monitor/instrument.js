@@ -217,8 +217,14 @@ function usageLabels(work, history) {
     }
     const batch = batches.get(node.input_revision);
     if (!batch?.length || batch.some(e => e.customer_id !== node.customer_id)) return null;
-    if (batch.length > 1) return batch.length + ' reports';
     const [input] = batch;
+    if (batch.length > 1) {
+      // Row counts for like events are useful even without properties.units.
+      // A mixed batch or custom quantity has no single unit of its own.
+      const uniform = input.event_name && batch.every(e => e.event_name === input.event_name
+        && e.quantity == null && !e.amended && !e.deprecated);
+      return batch.length + ' ' + (uniform ? input.event_name : 'reports');
+    }
     return input.amended || input.deprecated ? null : reading(input);
   }
   return {label, posted: id => {
@@ -245,7 +251,8 @@ function creditRows(history, pool, usageLabels) {
     if (repeats(f) && balance != null) {
       const original = originals.get(e.event_id);
       const label = f.kind === 'request.duplicate' ? 'Duplicate' : 'HTTP replay';
-      rows.push({f, balance, label: original && reading(original) ? reading(original) + ' again' : label,
+      const repeated = (original && reading(original)) || (e.duplicates > 1 && e.duplicates + ' rows');
+      rows.push({f, balance, label: repeated ? repeated + ' again' : label,
         note: label, summary: label + '. Balance unchanged.', repeat: true});
     }
     if (!same(e, pool)) continue;
@@ -326,6 +333,19 @@ function chart(data, pool, rule, rows, marker, line) {
   return panel;
 }
 
+function periodLabel(row) {
+  if (!row.period_start) return '';
+  const day = 86400000;
+  const start = new Date(row.period_start), end = Date.parse(row.period_end);
+  // Two short billing windows can close in the same month. Use inclusive
+  // dates for UTC day boundaries and keep the normal monthly label otherwise.
+  if (end > start && end - start < 28 * day && start % day === 0 && end % day === 0) {
+    const dates = new Intl.DateTimeFormat('en-GB', {month: 'short', day: 'numeric', timeZone: 'UTC'});
+    return dates.formatRange(start, new Date(end - 1)) + ' · ';
+  }
+  return start.toLocaleString('en-GB', {month: 'long', timeZone: 'UTC'}) + ' ';
+}
+
 function meters(data, customer, work, filter, summary) {
   const matches = e => (!filter.meter || filter.meter === e.metric_id)
     && (!filter.subscription || filter.subscription === e.subscription_id);
@@ -333,8 +353,7 @@ function meters(data, customer, work, filter, summary) {
   const line = (label, value) => summary.append(el('div', 'reading-line', label, el('b', '', value)));
   for (const e of configured) {
     const roll = data.activity.findLast(f => f.kind === 'meter.rollover' && same(e, f.entity));
-    const label = row => (row.period_start ? new Date(row.period_start).toLocaleString('en-GB',
-      {month: 'long', timeZone: 'UTC'}) + ' ' : '') + (configured.length > 1 ? meter(row) : 'usage');
+    const label = row => periodLabel(row) + (configured.length > 1 ? meter(row) : 'usage');
     if (roll?.previous?.confirmed) line(label(roll.previous), reading(roll.previous));
     line(label(e), reading(e));
   }
@@ -468,7 +487,11 @@ export function instrument(state, customer, filter, change, owner) {
   const rule = chooser('Threshold', 'rule', rules, e => e.threshold + ' / ' + e.alert_id, change, controls);
   const lines = work.overages.filter(e => customer && (!pool || pool.currency === e.pricing_unit)
     && (!filter.subscription || filter.subscription === e.subscription_id));
-  const line = chooser('Invoice line', 'line', lines, e => e.line_id, change, controls);
+  // A fully covered sibling can sort ahead of the actual overage by ID.
+  lines.sort((a, b) => Number(zero(a.amount)) - Number(zero(b.amount)));
+  const priceNames = new Set(lines.map(e => e.price_name));
+  const line = chooser('Invoice line', 'line', lines, e => e.price_name && priceNames.size === lines.length
+    ? e.price_name + ' · ' + amount(e.amount, e.currency) : e.line_id, change, controls);
   const uncovered = line && !zero(line.amount);
   if (pool || uncovered) {
     const values = el('div', 'balances');

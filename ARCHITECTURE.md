@@ -125,7 +125,7 @@ Each alert job has an `observation` number. Changes in funding and usage preserv
 
 Run `cargo test --frozen -j 2 --test release queued` for the [stage and recovery tests](tests/release/queued.rs) and the [tiered invoice replay](tests/release/scenarios.rs).
 
-The [HTTP monitor](showcase/github.mp4) shows a replay that leaves usage unchanged. The dispatcher marks a replay with `replayed`. For an executed batch, it reports `accepted` and `duplicates` from the change in arrival sequence.
+The [recorded monitor](showcase/github.mp4) shows **event deduplication**. The client resends ten chat events in a fresh request. The dispatcher runs the handler and reports zero accepted rows and ten duplicates. The [tiered billing test](tests/release/scenarios.rs#L326) also covers **request replay**, where a matching HTTP key returns the saved response and the dispatcher sets `replayed`.
 
 ## 5. Advance time, issue and deliver
 
@@ -219,7 +219,19 @@ cargo test --frozen --test release scenarios::parallel_restore_and_restart -- --
 
 ## Bill in credits and invoice the overage in USD
 
-The [credit billing test](tests/release/scenarios.rs#L563) starts with 100 prepaid credits. Each call costs **2 credits**. The customer pays **$0.25 per credit** for usage beyond that balance. The twin sends a low-balance webhook before the customer runs out.
+The [shared allowance test](tests/monitor/shared-allowance.test.mjs) drives the [52-second recording](showcase/README.md). Juniper Studio has one 100-credit grant for March 1–7, 2026 UTC. Two metrics each use `COUNT(*)` filtered by event name. The plan has two seven-day unit prices in `credits`, both with `conversion_rate` set to `0.05` and an invoice currency of `USD`. These are fictional simulator terms.
+
+| Input | Meter calculation | Credits applied | Amount due |
+| --- | ---: | ---: | ---: |
+| Chat messages over HTTP | 30 × 1 = 30 credits | 30 | $0.00 |
+| Coding agent runs in local S3 JSONL | 18 × 5 = 90 credits | 70 | $1.00 |
+| Total | 120 credits | 100 | **$1.00** |
+
+The [ledger](src/ledger/drawdown.rs) applies credits from the same grant to both prices. The [invoice](src/invoices/lines.rs) converts only the uncovered part of the agent line, **(90 − 70) × $0.05 = $1.00**. The test compares that calculation with the upcoming and issued lines. When the clock reaches March 8 at 12:01 UTC, both new weekly counts read zero. The closed week still shows 30 messages and 18 runs. The grant does not renew.
+
+### Single-meter credit test
+
+The separate [credit billing test](tests/release/scenarios.rs#L592) starts with 100 prepaid credits. Each call costs **2 credits**. The customer pays **$0.25 per credit** for usage beyond that balance. The twin sends a low-balance webhook before the customer runs out.
 
 The plan sets the invoice currency to `USD`. Its usage price sets `currency` to `credits`, `unit_config.unit_amount` to `"2"` and `conversion_rate` to `0.25`. The metric sums `units` on `calls` events. The [ledger](src/ledger/drawdown.rs) applies prepaid credits before the [invoice code](src/invoices/lines.rs) converts the uncovered amount to USD.
 
