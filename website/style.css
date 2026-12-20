@@ -1,0 +1,158 @@
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+html { background: var(--paper); color: var(--ink); scroll-padding-top: 1rem }
+body {
+  max-width: 1160px;
+  margin: auto;
+  width: calc(100% - 2 * var(--gutter));
+  font: 1.075rem/1.5 var(--body);
+}
+h1,h2,h3,p,figure,dl,dd { margin: 0 }
+h1,h2 { font: 680 clamp(2.15rem,4vw,3.55rem)/1.07 var(--title); letter-spacing: -.05em }
+h1 { font-size: clamp(4.5rem,9.7vw,8.35rem); letter-spacing: -.058em; margin: .06em 0 .16em -.04em }
+strong { font-weight: 650 }
+code, .label, footer, .button, .copy, figcaption, .panes { font-family: var(--mono); font-variant-numeric: tabular-nums }
+code { font-size: .87em; overflow-wrap: anywhere }
+.label { font-size: .77rem; text-transform: uppercase; letter-spacing: .075em; font-weight: 650 }
+a { color: var(--blue); text-underline-offset: .24em; text-decoration-thickness: 1px }
+a:hover { text-decoration-thickness: 2px }
+button { cursor: pointer; color: inherit; background: none; border: 0; font: inherit; padding: 0 }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px }
+.sr, .skip:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.nav-edge, nav, .brand, footer, .intro, .caption, .section-head, .start .label, summary, .panes dl div {
+  display: flex; justify-content: space-between; align-items: center; gap: 1rem;
+}
+.nav-edge { padding: 1.35rem 0; border-bottom: var(--rule) }
+.nav-edge a, .brand { color: inherit; text-decoration: none }
+.nav-edge a:hover:not(.button), .brand:hover, summary:hover { color: var(--blue) }
+.brand { gap: 1rem; font: 700 1.45rem/1 var(--body); letter-spacing: -.045em }
+.mark { width: .43em; height: 1em; background: #192476; transform: skew(-23deg); box-shadow: .58em 0 var(--blue), 1.16em 0 #779bff; margin: 0 1.33em 0 .2em }
+nav { font-size: .96rem; font-weight: 550; gap: clamp(1.3rem,3vw,2.4rem) }
+.button { display: inline-block; font-size: .87rem; font-weight: 600; padding: .67rem 1rem; border: var(--rule); white-space: nowrap; line-height: 1.4 }
+.button:hover, .nav-edge a.button:hover { background: var(--ink); color: var(--paper) }
+
+.hero { display: grid; grid-template-columns: 1.18fr 1fr; gap: 4%; align-items: center; padding: clamp(2rem,4vw,4rem) 0 }
+.hero > *, .panes > * { min-width: 0 }
+.kicker { color: var(--blue); display: flex; align-items: center; gap: .75rem }
+.kicker::before { content: ''; width: 2.4rem; height: 11px; background: radial-gradient(currentColor 1.1px, transparent 1.3px) 0 0/4px 4px }
+.lede { font-size: clamp(1.23rem,1.67vw,1.46rem); line-height: 1.42; letter-spacing: -.018em; max-width: 47ch }
+figure { text-align: center }
+img { display: block; width: min(100%, 470px); height: auto; margin: -4% auto -1% }
+figcaption { font-size: .9rem; font-weight: 600 }
+.start { margin-top: 2.1rem; max-width: 36rem }
+.start .label { margin-bottom: .65rem }
+.start .label a { font-weight: 500; font-size: .72rem; color: var(--muted) }
+.command { display: flex; gap: .5rem; justify-content: space-between; align-items: center; font-size: 1rem }
+.command code { white-space: pre-wrap; min-width: 0 }
+.start .command { background: var(--terminal); color: var(--paper); padding: .6rem .5rem .6rem 1rem }
+.start code span { display: inline-block }
+.start code { font-size: clamp(.77rem,1.08vw,.9rem) }
+.copy { width: 2.65rem; height: 2.65rem; display: grid; place-items: center; flex: none; color: var(--blue) }
+.copy:hover { background: #1338d614 }
+.copy::before { content: ''; width: 11px; height: 13px; border: 1.5px solid; box-shadow: -4px -4px 0 -1px var(--copy-bg,var(--paper)), -4px -4px currentColor; margin: 4px 0 0 4px }
+.start .copy, .client .copy { color: var(--paper); --copy-bg: var(--terminal) }
+.start .copy:hover, .client .copy:hover { background: #ffffff21 }
+.start .copy:focus-visible, .client .copy:focus-visible { outline-color: white }
+details { border-bottom: var(--faint); font-size: 1rem }
+details p { margin: .75rem 0 }
+summary { justify-content: start; gap: .75rem; cursor: pointer; font-size: .95rem; padding: .92rem 0; font-weight: 550 }
+summary::-webkit-details-marker { display: none }
+summary code { margin-left: auto; color: var(--blue) }
+summary::after { content: '+'; font: 1.3rem/1 var(--mono) }
+details[open] summary::after { content: '−' }
+
+section { border-top: var(--rule); padding: 2rem 0 clamp(3rem,6vw,5.25rem) }
+.section-head { align-items: baseline; margin-bottom: 1.65rem; flex-wrap: wrap; gap: .6rem }
+.section-head .label { color: var(--blue) }
+[role=tablist] { display: flex; border-bottom: var(--rule); gap: clamp(.9rem,3vw,2.5rem) }
+[role=tab] { position: relative; font-weight: 600; padding: .7rem 0; line-height: 1.35 }
+[role=tab][aria-selected=true], [role=tab]:hover { color: var(--blue) }
+[role=tab][aria-selected=true]::after { content: ''; position: absolute; inset: auto 0 -1px; height: 4px; background: var(--blue) }
+.intro, .caption { padding: 1.3rem 0 }
+#play, #next { min-width: 7rem }
+#next { background: var(--blue); color: white; border-color: var(--blue) }
+#next:hover { background: var(--ink) }
+#steps { display: flex; border: var(--rule) }
+#steps button { flex: 1; padding: .88rem .35rem; font: 550 .86rem/1.4 var(--mono) }
+#steps button + button { border-left: var(--rule) }
+#steps button:hover { color: var(--blue) }
+#steps button[aria-pressed=true] { background: var(--blue); color: white }
+#steps button::before { content: attr(data-number); font-size: .8rem; margin-right: .7rem; font-weight: 400 }
+#lock { display: flex; align-items: center; gap: .6rem; padding: .75rem 0 0; font-weight: 500; cursor: pointer; width: fit-content }
+input { accent-color: var(--blue); width: 1.25rem; height: 1.25rem }
+.panes { display: grid; grid-template-columns: 1.14fr 1fr 1fr; font-size: .85rem; margin-top: 1rem }
+.panes > div { padding: clamp(1rem,1.8vw,1.6rem); overflow-wrap: anywhere }
+.panes h3 { margin-bottom: 1.35rem }
+.client { color: var(--paper); background: var(--terminal); position: relative }
+.client .label { text-transform: none; color: #a7bcff; padding-right: 2.5rem }
+.client code { font-size: .83rem }
+.client .copy { position: absolute; top: .65rem; right: .6rem }
+#detail { margin-top: 1.2rem; color: #b7caff; white-space: pre-line }
+#detail a { color: inherit }
+.ledger { border: var(--rule); border-left: 0 }
+.reading { display: flex; align-items: baseline; gap: .6rem }
+.reading strong { font-size: 3.3rem; line-height: 1; color: var(--blue); letter-spacing: -.075em }
+.bar { margin: 1.15rem 0; height: 1.5rem; background: repeating-linear-gradient(90deg, transparent 0 calc(5% - 2px), var(--paper) calc(5% - 2px) 5%), linear-gradient(to right, var(--blue) var(--fill), #d9d4c9 var(--fill)) }
+.panes dl div { align-items: baseline; padding: .23rem 0; gap: .45rem }
+.panes dd { font-weight: 600; text-align: right }
+.receipt { background: #fffcf6; border: 1px solid #c1bbaf; border-left: 0; border-bottom: none; position: relative; display: flex; flex-direction: column; padding-bottom: 2rem !important }
+.receipt::after { content: ''; position: absolute; height: 8px; bottom: -7px; left: 0; right: 0; background: linear-gradient(135deg,#fffcf6 50%,transparent 50%) 0 0/14px 14px,linear-gradient(225deg,#fffcf6 50%,transparent 50%) 0 0/14px 14px }
+#lines { flex: 1; white-space: pre-line; padding-bottom: 1.2rem }
+#outcome { padding-top: .9rem; border-top: 1px dashed; color: var(--blue); font-size: 1.2rem; letter-spacing: -.03em }
+.caption { align-items: center; border-bottom: var(--faint) }
+.caption p { max-width: 82ch }
+table { width: 100%; border-collapse: collapse; margin-top: 1.6rem; text-align: left; table-layout: auto }
+tr { border-top: var(--faint) }
+td { width: 73% }
+td, th { padding: 1.35rem 0; vertical-align: top }
+th { width: 27%; font-weight: 600; padding-right: 1rem; font-size: 1.15rem }
+td .command { margin-top: .4rem; color: var(--blue) }
+.coverage { display: grid; grid-template-columns: repeat(4,1fr); margin: 1.5rem 0; border-block: var(--rule) }
+.coverage div { display: flex; flex-direction: column-reverse; text-align: center; padding: 1.2rem .4rem }
+.coverage div + div { border-left: var(--rule) }
+.coverage dt { font: 550 .85rem var(--mono) }
+.coverage dd { color: var(--blue); font: 600 clamp(2rem,4vw,3.2rem) var(--title); letter-spacing: -.04em }
+footer { border-top: var(--rule); font-size: .81rem; flex-wrap: wrap; padding: 1.6rem 0 2.5rem; overflow-wrap: anywhere }
+footer .brand { font-size: 1rem }
+#notice:not(:empty) { position: fixed; bottom: 1rem; left: 50%; transform: translateX(-50%); background: var(--ink); color: white; padding: .55rem 1rem; font-weight: 550 }
+@media (max-width: 980px) {
+  .hero { grid-template-columns: 1.3fr 1fr }
+  .panes { grid-template-columns: 1fr 1fr }
+  .client { grid-column: 1/-1; grid-row: 2; margin-top: 1rem }
+  .ledger { border-left: var(--rule) }
+  #steps button::before { display: block; margin: 0 0 .2rem }
+}
+@media (max-width: 740px) {
+  body { font-size: 1rem }
+  .nav-edge { padding: .9rem 0 }
+  nav a:not(.button) { display: none }
+  .hero { grid-template-columns: 1fr; gap: 1.65rem }
+  h1 { font-size: clamp(3.9rem,16.9vw,6.6rem) }
+  .lede { font-size: 1.17rem }
+  .start { margin-top: 1.6rem; max-width: none }
+  figure img { width: min(72%, 310px) }
+  summary { font-size: .85rem; gap: .4rem }
+  .section-head { flex-direction: column-reverse; margin-bottom: 1.1rem }
+  [role=tablist] { gap: .45rem }
+  [role=tab] { flex: 1; font-size: .92rem }
+  .intro, .caption { flex-wrap: wrap; gap: .8rem; padding: 1rem 0 }
+  #steps button { font-size: .76rem; padding-inline: .2rem; overflow-wrap: anywhere; min-width: 0 }
+  #steps button::before { font-size: .93rem }
+  .panes { grid-template-columns: 1fr }
+  .panes h3 { margin-bottom: 1rem }
+  .receipt { border-left: var(--faint); border-top: 0 }
+  .client { grid-row: 3 }
+  table,tbody,tr,td,th { display: block; width: 100% }
+  th { padding-bottom: .25rem }
+  td { padding-top: 0 }
+  .coverage { grid-template-columns: repeat(2,1fr) }
+  .coverage div:nth-child(odd) { border-left: 0 }
+  .coverage div:nth-child(n+3) { border-top: var(--rule) }
+}
+@media (max-width: 460px) {
+  #steps button { font-size: 0 }
+  #steps button::after { content: attr(data-short); font: 550 clamp(.61rem,2.85vw,.8rem)/1.2 var(--body) }
+  #steps button::before { margin: 0 0 .25rem }
+  .intro .button, .caption .button { width: 100% }
+  .start .command { padding-left: .75rem }
+}

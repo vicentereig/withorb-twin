@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orb Twin — Local billing simulator</title>
+  <meta name="description" content="Test Orb billing integrations locally with Rust and SQLite. Replay usage, track prepaid credits and check a weekly invoice without an Orb account.">
+  <link rel="canonical" href="https://oss.vicente.services/withorb-twin/">
+  <meta property="og:url" content="https://oss.vicente.services/withorb-twin/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Orb Twin — Local billing simulator">
+  <meta property="og:description" content="Follow 100 credits from the first message to a $1.00 invoice. Test Orb integrations locally.">
+  <meta property="og:image" content="https://oss.vicente.services/withorb-twin/social.png">
+  <meta property="og:image:alt" content="withorb-twin manual with two blue spheres wrapped in a printed receipt">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Orb Twin — Local billing simulator">
+  <meta name="twitter:description" content="Replay usage, test retries and check invoices without an Orb account.">
+  <meta name="twitter:image" content="https://oss.vicente.services/withorb-twin/social.png">
+  <link rel="icon" href="./art.png">
+  <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./demo.js"></script>
+</head>
+<body>
+  <a class="skip" href="#demo">Skip to interactive demo</a>
+  <header class="nav-edge" id="top">
+    <a class="brand" href="#top"><span class="mark" aria-hidden="true"></span>Orb Twin</a>
+    <nav aria-label="Main">
+      <a href="#demo">Demo</a>
+      <a href="#scenarios">Scenarios</a>
+      <a href="#interfaces">Interfaces</a>
+      <a class="button" href="https://github.com/vicentereig/withorb-twin">GitHub →</a>
+    </nav>
+  </header>
+  <main>
+    <div class="hero">
+      <div>
+        <p class="label kicker">Local billing simulator</p>
+        <h1>Orb Twin</h1>
+        <p class="lede">Test Orb billing without an Orb account. Send usage, apply credits and inspect invoices. The local Rust service uses SQLite, synthetic keys and a clock you control.</p>
+        <div class="start">
+          <div class="label">Quickstart <a href="https://github.com/vicentereig/withorb-twin#quickstart">Requirements ↗</a></div>
+          <div class="command"><code>cargo fetch --locked &amp;&amp; <span>./orb-twin --port 18765</span></code></div>
+          <details id="setup">
+            <summary><span>Check connection</span> <code>twin_orb ping</code></summary>
+            <p>Run the first command from the repo root with Rust 1.95.0, Cargo and a C compiler. Once you see <code>"ready":true</code>, open another terminal with <a href="https://github.com/vicentereig/orb">orb v0.2.0</a> on your PATH.</p>
+            <div class="command"><code>base=http://127.0.0.1:18765/v1
+auth='Authorization: Bearer twin-synthetic-test'
+twin_orb() {
+  ORB_BASE_URL="${base:?set base first}" ORB_API_KEY=twin-synthetic-test orb "$@"
+}
+twin_orb ping</code></div>
+            <p>Look for <code>"success":true</code> and <code>"response":"pong"</code>. Press Ctrl-C in the first terminal to discard the in-memory run.</p>
+          </details>
+        </div>
+      </div>
+      <figure>
+        <img src="./art.png" width="887" height="887" alt="Billing Twins, two cobalt spheres wrapped in a curling receipt">
+        <figcaption><a href="#demo">Watch shared allowance ↓</a></figcaption>
+      </figure>
+    </div>
+
+    <section id="demo" aria-labelledby="demo-heading">
+      <div class="section-head">
+        <h2 id="demo-heading">Follow a bill</h2>
+        <span class="label">Interactive simulation</span>
+      </div>
+      <noscript>Enable JavaScript to step through simulated requests. You can also <a href="https://github.com/vicentereig/withorb-twin/blob/main/showcase/github.mp4">watch the shared allowance recording</a>.</noscript>
+      <div id="workbench" hidden>
+        <div role="tablist" aria-label="Billing demo">
+          <button role="tab" id="shared" aria-selected="true" aria-controls="panel">Shared allowance</button>
+          <button role="tab" id="upload" aria-selected="false" tabindex="-1" aria-controls="panel">Upload &amp; search</button>
+          <button role="tab" id="backfill" aria-selected="false" tabindex="-1" aria-controls="panel">Backfill &amp; failures</button>
+        </div>
+        <div role="tabpanel" id="panel" aria-labelledby="shared">
+          <div class="intro"><p id="premise"></p><button class="button" id="play">▶ Play</button></div>
+          <div id="steps" role="group" aria-label="Simulation steps"></div>
+          <div class="options">
+            <label id="lock" hidden><input type="checkbox"> Invoice already issued</label>
+          </div>
+          <div class="panes">
+            <div class="client">
+              <h3 class="label" id="source"></h3>
+              <div id="payload" class="command"><code></code></div>
+              <div id="detail"></div>
+            </div>
+            <div class="ledger">
+              <h3 class="label" id="meter"></h3>
+              <div class="reading"><strong id="value"></strong> <span id="unit"></span></div>
+              <div class="bar" aria-hidden="true"></div>
+              <dl id="counts"></dl>
+            </div>
+            <div class="receipt">
+              <h3 class="label" id="result"></h3>
+              <dl id="lines"></dl>
+              <strong id="outcome"></strong>
+            </div>
+          </div>
+          <div class="caption"><p id="narration" role="status"></p><button class="button" id="next">Next →</button></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="scenarios" aria-labelledby="scenario-heading">
+      <div class="section-head">
+        <h2 id="scenario-heading">Billing scenarios</h2>
+        <span class="label">Integration tests</span>
+      </div>
+      <p>Each test starts its own twin. Run one from the repo root or use <code>cargo test --frozen</code> for the offline suite.</p>
+      <table>
+        <caption class="sr">Expected outcomes and commands for six billing tests</caption>
+        <tbody>
+          <tr><th scope="row">Duplicate usage &amp; retries</th><td>150,000 units count once. One debit settles $107.00 plus $8.56 tax for a total of $115.56.
+            <div class="command"><code>cargo test --frozen --test release scenarios::parallel_restore_and_restart -- --exact</code></div></td></tr>
+          <tr><th scope="row">Credit alerts &amp; top-ups</th><td>At 11 → 10 credits, a 25-credit top-up awaits payment. The alert fires at 9.
+            <div class="command"><code>cargo test --frozen --test alerts strict_balance_and_real_gated_topup -- --exact</code></div></td></tr>
+          <tr><th scope="row">Usage corrections</th><td>The ledger follows a backfill from 7 → 9 → 7 units. An issued invoice keeps its original lines.
+            <div class="command"><code>cargo test --frozen --test release scenarios::t6_open_and_issued_backfill_history -- --exact</code></div></td></tr>
+          <tr><th scope="row">VCR replay</th><td>Compare synthetic cassette responses with the twin before and after restoring a checkpoint.
+            <div class="command"><code>cargo test --frozen --test release replay -- --exact</code></div></td></tr>
+          <tr><th scope="row">File ingestion</th><td>HTTP, JSONL and CSV produce matching usage, costs and issued invoice lines.
+            <div class="command"><code>cargo test --frozen --test release storage::storage_parity -- --exact</code></div></td></tr>
+          <tr><th scope="row">MCP &amp; REST</th><td>Create a customer through MCP and read the same record through both interfaces.
+            <div class="command"><code>cargo test --frozen --test release mcp_reads_back_a_customer_through_rest -- --exact</code></div></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="interfaces" aria-labelledby="interfaces-heading">
+      <div class="section-head">
+        <h2 id="interfaces-heading">Interfaces &amp; coverage</h2>
+        <a class="label" href="https://github.com/vicentereig/withorb-twin/blob/main/DEVELOPMENT.md">Developer guide ↗</a>
+      </div>
+      <table>
+        <caption class="sr">How to connect a client</caption>
+        <tbody>
+          <tr><th scope="row">REST <code>/v1</code></th><td>Use the reported base URL with a synthetic bearer key. Include <code>/v1</code> once.</td></tr>
+          <tr><th scope="row">MCP <code>/mcp</code></th><td>Replace <code>/v1</code> with <code>/mcp</code> for stateless Streamable HTTP. Both share permissions and state. Ingest and amend events through REST.</td></tr>
+          <tr><th scope="row">Webhooks</th><td>Attach a local receiver through the control socket to check signatures and retries. The twin never contacts the registered URL.</td></tr>
+          <tr><th scope="row">Local S3 &amp; SQS</th><td>Configure a storage fixture, upload JSONL or CSV to its loopback endpoint and advance the clock to process the queue.</td></tr>
+        </tbody>
+      </table>
+      <dl class="coverage">
+        <div><dt>HTTP operations</dt><dd>198</dd></div>
+        <div><dt>MCP tools</dt><dd>114</dd></div>
+        <div><dt>Webhook schemas</dt><dd>127</dd></div>
+        <div><dt>S3 checks</dt><dd>3</dd></div>
+      </dl>
+      <p><strong>Live Orb compatibility remains unverified.</strong> The <a href="https://github.com/vicentereig/withorb-twin/blob/main/release/README.md">offline checks</a> use synthetic data. Billing and provider actions trigger 105 webhook schemas. The other 22 cover signed delivery only. No money changes hands.</p>
+    </section>
+  </main>
+  <footer>
+    <a class="brand" href="#top"><span class="mark" aria-hidden="true"></span>Orb Twin ↑</a>
+    <span>Rust + SQLite</span>
+    <a href="https://oss.vicente.services/withorb-twin/">oss.vicente.services/withorb-twin/</a>
+  </footer>
+  <div id="notice" role="status"></div>
+</body>
+</html>
